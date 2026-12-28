@@ -1,0 +1,111 @@
+import Foundation
+import CoreImage
+import CoreGraphics
+import ImageIO
+import UniformTypeIdentifiers
+import UIKit
+
+struct ProcessedPhoto {
+    let data: Data
+    let thumbnail: UIImage?
+    let warning: String?
+}
+
+actor PhotoProcessor {
+    private let engine = SuperResolutionEngine()
+    private let moonProcessor = MoonProcessor()
+    private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    private lazy var context = CIContext(options: [.workingColorSpace: colorSpace, .cacheIntermediates: false])
+
+    func process(images: [Data], options: ProcessingOptions, progress: @escaping (Double) -> Void) async throws -> ProcessedPhoto {
+        guard !images.isEmpty else { throw ProcessingError.invalidImage }
+        progress(0.02)
+        var decoded = try images.map { try decode($0) }
+        var warning: String?
+
+        if options.mode == .moon {
+            progress(0.08)
+            guard let moon = moonProcessor.process(images: decoded) else { throw ProcessingError.invalidImage }
+            decoded = [moon.image]
+            if !moon.moonDetected {
+                warning = "未稳定识别月面，已保留原构图并完成增强"
+            } else if moon.framesFused > 1 {
+                warning = "已融合 \(moon.framesFused) 帧并保存月面照片"
+            }
+        }
+        guard var source = decoded.first else { throw ProcessingError.invalidImage }
+        if options.extraDigitalCrop > 1.001 {
+            source = try centerCrop(source, factor: options.extraDigitalCrop)
+        }
+        progress(0.12)
+
+        let output: CGImage
+        do {
+            output = try engine.process(source, resolution: options.resolution, model: options.model, tuning: options.tuning, progress: { value in
+                progress(0.12 + value * 0.78)
+            })
+        } catch ProcessingError.insufficientMemory {
+            throw ProcessingError.insufficientMemory
+        } catch {
+            output = try engine.fallbackProcess(source, resolution: options.resolution, tuning: options.tuning)
+            warning = "所选模型暂不可用，已用兼容增强保存照片"
+        }
+
+        progress(0.92)
+        let encoded = try encode(output, jpeg: options.tuning.jpegInsteadOfHEIF)
+        if encoded.usedJPEGFallback && !options.tuning.jpegInsteadOfHEIF {
+            warning = "HEIF 编码不可用，已改用 JPEG 保存"
+        }
+        let thumbnail = makeThumbnail(output)
+        progress(1)
+        return ProcessedPhoto(data: encoded.data, thumbnail: thumbnail, warning: warning)
+    }
+
+    private func decode(_ data: Data) throws -> CGImage {
+        guard let image = CIImage(data: data, options: [.applyOrientationProperty: true]) else { throw ProcessingError.invalidImage }
+        let extent = image.extent.integral
+        guard let output = context.createCGImage(image, from: extent, format: .RGBA8, colorSpace: colorSpace) else { throw ProcessingError.invalidImage }
+        return output
+    }
+
+    private func centerCrop(_ image: CGImage, factor: CGFloat) throws -> CGImage {
+        let width = CGFloat(image.width) / factor
+        let height = CGFloat(image.height) / factor
+        let rect = CGRect(x: (CGFloat(image.width) - width) / 2, y: (CGFloat(image.height) - height) / 2, width: width, height: height).integral
+        guard let cropped = image.cropping(to: rect) else { throw ProcessingError.tileFailed }
+        return cropped
+    }
+
+    private func encode(_ image: CGImage, jpeg: Bool) throws -> (data: Data, usedJPEGFallback: Bool) {
+        if !jpeg, let data = encode(image, type: .heic, quality: 0.94) {
+            return (data, false)
+        }
+        if let data = encode(image, type: .jpeg, quality: 0.95) {
+            return (data, true)
+        }
+        throw ProcessingError.encodingFailed
+    }
+
+    private func encode(_ image: CGImage, type: UTType, quality: CGFloat) -> Data? {
+        autoreleasepool {
+            let data = NSMutableData()
+            guard let destination = CGImageDestinationCreateWithData(data, type.identifier as CFString, 1, nil) else { return nil }
+            let options: [CFString: Any] = [
+                kCGImageDestinationLossyCompressionQuality: quality,
+                kCGImagePropertyOrientation: 1
+            ]
+            CGImageDestinationAddImage(destination, image, options as CFDictionary)
+            return CGImageDestinationFinalize(destination) ? data as Data : nil
+        }
+    }
+
+    private func makeThumbnail(_ image: CGImage) -> UIImage? {
+        let maximum: CGFloat = 360
+        let scale = min(maximum / CGFloat(image.width), maximum / CGFloat(image.height), 1)
+        let width = max(1, Int(CGFloat(image.width) * scale))
+        let height = max(1, Int(CGFloat(image.height) * scale))
+        let ci = CIImage(cgImage: image).applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: scale, kCIInputAspectRatioKey: 1])
+        guard let small = context.createCGImage(ci, from: CGRect(x: 0, y: 0, width: width, height: height), format: .RGBA8, colorSpace: colorSpace) else { return nil }
+        return UIImage(cgImage: small)
+    }
+}
