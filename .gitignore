@@ -1,0 +1,27 @@
+# Xcode
+.DS_Store
+xcuserdata/
+*.xcuserstate
+DerivedData/
+build/
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+
+# Signing material is only stored in GitHub Actions secrets.
+*.p12
+*.mobileprovision
+Signing/
+ExportOptions.private.plist
+
+# Downloaded weights are converted during CI and cached separately.
+models_cache/
+*.pth
+*.pt
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Local artifacts
+artifacts/

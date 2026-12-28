@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>method</key><string>ad-hoc</string>
+    <key>teamID</key><string>VVAG93HGLX</string>
+    <key>signingStyle</key><string>manual</string>
+    <key>signingCertificate</key><string>iPhone Distribution</string>
+    <key>compileBitcode</key><false/>
+    <key>stripSwiftSymbols</key><true/>
+    <key>thinning</key><string>&lt;none&gt;</string>
+    <key>provisioningProfiles</key>
+    <dict><key>app.apple6651.lynx3542</key><string>c2619af0-8701-4afa-b741-f09f8c8820fb</string></dict>
+    <key>destination</key><string>export</string>
+</dict>
+</plist>
