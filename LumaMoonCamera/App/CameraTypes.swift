@@ -54,7 +54,7 @@ struct SuperResolutionModelDefinition: Identifiable, Hashable {
     let summary: String
 
     static let all: [SuperResolutionModelDefinition] = [
-        .init(id: "RFDN_AIM", displayName: "RFDN", family: "轻量残差蒸馏", scale: 4, summary: "默认高倍率细节重建"),
+        .init(id: "RFDN_AIM", displayName: "RFDN", family: "轻量残差蒸馏", scale: 4, summary: "轻量高倍率细节重建"),
         .init(id: "BSRNet_x4", displayName: "BSRNet", family: "真实退化非生成复原", scale: 4, summary: "减少生成纹理，偏向保真"),
         .init(id: "RealESRGAN_Compact", displayName: "Real-ESRGAN Compact", family: "真实场景复原", scale: 4, summary: "默认真实照片增强"),
         .init(id: "RealESRGAN_x4plus", displayName: "Real-ESRGAN RRDB", family: "生成式真实超分", scale: 4, summary: "纹理较强，耗时较长"),
@@ -67,6 +67,7 @@ struct SuperResolutionModelDefinition: Identifiable, Hashable {
     ]
 
     static let `default` = all[2]
+    static let moonModel = all[4]
 }
 
 struct CaptureTuning: Equatable {
@@ -81,6 +82,45 @@ struct CaptureTuning: Equatable {
     var sharpening: Double = 0.35
     var noiseReduction: Double = 0.45
     var jpegInsteadOfHEIF = false
+}
+
+struct CameraZoomPlan: Equatable {
+    let nativeFactor: CGFloat
+    let extraCrop: CGFloat
+}
+
+enum CameraZoomMapping {
+    static func plan(requested: CGFloat, virtualMultiplier: CGFloat, maximumNative: CGFloat) -> CameraZoomPlan {
+        let multiplier = max(0.5, virtualMultiplier)
+        let native = min(maximumNative, max(0.5, requested * multiplier))
+        return CameraZoomPlan(nativeFactor: native, extraCrop: max(1, requested * multiplier / maximumNative))
+    }
+}
+
+struct ZoomRequestState {
+    private(set) var pending: CGFloat?
+    private(set) var isScheduled = false
+
+    mutating func enqueue(_ value: CGFloat) -> Bool {
+        pending = value
+        guard !isScheduled else { return false }
+        isScheduled = true
+        return true
+    }
+
+    mutating func next() -> CGFloat? {
+        guard let value = pending else {
+            isScheduled = false
+            return nil
+        }
+        pending = nil
+        return value
+    }
+
+    mutating func reset() {
+        pending = nil
+        isScheduled = false
+    }
 }
 
 struct ProcessingOptions {
