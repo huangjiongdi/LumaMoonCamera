@@ -1,0 +1,193 @@
+name: Test, Convert Models and Build IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+concurrency:
+  group: luma-moon-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  swift-test:
+    name: Swift compile and logic tests
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode_16.2.app/Contents/Developer
+      - name: Generate project
+        run: |
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          brew list xcbeautify >/dev/null 2>&1 || brew install xcbeautify
+          xcodegen generate --spec project.yml
+      - name: Compile and run tests
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project LumaMoonCamera.xcodeproj \
+            -scheme LumaMoonCamera \
+            -configuration Debug \
+            -destination 'platform=iOS Simulator,name=iPhone 16 Pro Max,OS=latest' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            ONLY_ACTIVE_ARCH=YES | xcbeautify
+
+  convert-models:
+    name: Convert ten independent Core ML models
+    runs-on: macos-15
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - name: Cache official checkpoints
+        uses: actions/cache@v4
+        with:
+          path: models_cache
+          key: official-checkpoints-${{ hashFiles('Scripts/convert_models.py') }}
+          restore-keys: official-checkpoints-
+      - name: Restore converted models
+        id: model-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            LumaMoonCamera/Resources/Models
+            LumaMoonCamera/Resources/Licenses
+            artifacts/model-report.json
+          key: coreml-ten-${{ hashFiles('Scripts/convert_models.py', 'Scripts/requirements.txt') }}
+      - name: Install conversion dependencies
+        if: steps.model-cache.outputs.cache-hit != 'true'
+        run: python -m pip install -r Scripts/requirements.txt
+      - name: Convert and validate ten model packages
+        if: steps.model-cache.outputs.cache-hit != 'true'
+        run: python Scripts/convert_models.py
+      - name: Verify model packages and licenses
+        run: |
+          test "$(find LumaMoonCamera/Resources/Models -maxdepth 1 -name '*.mlpackage' | wc -l | tr -d ' ')" = "10"
+          test "$(find LumaMoonCamera/Resources/Licenses -type f | wc -l | tr -d ' ')" -ge "6"
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          packages = sorted(Path('LumaMoonCamera/Resources/Models').glob('*.mlpackage'))
+          report = Path('artifacts/model-report.json')
+          if report.exists():
+              data = json.loads(report.read_text())
+              assert len(data) == 10 and len({m['id'] for m in data}) == 10
+          for package in packages:
+              assert (package / 'Manifest.json').is_file(), package
+          print('Verified:', ', '.join(p.stem for p in packages))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coreml-models
+          path: LumaMoonCamera/Resources/Models/
+          retention-days: 2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: model-licenses
+          path: LumaMoonCamera/Resources/Licenses/
+          retention-days: 2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: model-report
+          path: artifacts/model-report.json
+          if-no-files-found: error
+          retention-days: 7
+
+  package-ipa:
+    name: Archive, sign and inspect Ad Hoc IPA
+    needs: [swift-test, convert-models]
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: coreml-models
+          path: LumaMoonCamera/Resources/Models
+      - uses: actions/download-artifact@v4
+        with:
+          name: model-licenses
+          path: LumaMoonCamera/Resources/Licenses
+      - uses: actions/download-artifact@v4
+        with:
+          name: model-report
+          path: artifacts
+      - name: Select Xcode and generate project
+        run: |
+          sudo xcode-select -s /Applications/Xcode_16.2.app/Contents/Developer
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          brew list xcbeautify >/dev/null 2>&1 || brew install xcbeautify
+          xcodegen generate --spec project.yml
+      - name: Install signing certificate and profile
+        env:
+          BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
+          BUILD_PROVISION_PROFILE_BASE64: ${{ secrets.BUILD_PROVISION_PROFILE_BASE64 }}
+          P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="$RUNNER_TEMP/luma-signing.keychain-db"
+          PROFILE_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
+          mkdir -p "$PROFILE_DIR"
+          echo "$BUILD_CERTIFICATE_BASE64" | base64 --decode > "$RUNNER_TEMP/signing.p12"
+          echo "$BUILD_PROVISION_PROFILE_BASE64" | base64 --decode > "$RUNNER_TEMP/profile.mobileprovision"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$RUNNER_TEMP/signing.p12" -k "$KEYCHAIN_PATH" -P "$P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security -T /usr/bin/xcodebuild
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+          security default-keychain -d user -s "$KEYCHAIN_PATH"
+          PROFILE_UUID=$(/usr/libexec/PlistBuddy -c 'Print UUID' /dev/stdin < <(security cms -D -i "$RUNNER_TEMP/profile.mobileprovision"))
+          test "$PROFILE_UUID" = "c2619af0-8701-4afa-b741-f09f8c8820fb"
+          cp "$RUNNER_TEMP/profile.mobileprovision" "$PROFILE_DIR/$PROFILE_UUID.mobileprovision"
+          security find-identity -v -p codesigning "$KEYCHAIN_PATH"
+      - name: Archive Release
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project LumaMoonCamera.xcodeproj \
+            -scheme LumaMoonCamera \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/LumaMoonCamera.xcarchive" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY='iPhone Distribution' \
+            DEVELOPMENT_TEAM=VVAG93HGLX \
+            PROVISIONING_PROFILE_SPECIFIER=c2619af0-8701-4afa-b741-f09f8c8820fb | xcbeautify
+      - name: Export IPA
+        run: |
+          mkdir -p artifacts
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/LumaMoonCamera.xcarchive" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -exportOptionsPlist ExportOptions.plist
+          cp "$RUNNER_TEMP/export/LumaMoonCamera.ipa" artifacts/LumaMoonCamera-iPhone16ProMax.ipa
+      - name: Inspect signature, entitlements and ten compiled models
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/LumaMoonCamera.xcarchive/Products/Applications/LumaMoonCamera.app"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          MODEL_COUNT=$(find "$APP" -maxdepth 1 -name '*.mlmodelc' | wc -l | tr -d ' ')
+          test "$MODEL_COUNT" = "10"
+          /usr/libexec/PlistBuddy -c 'Print application-identifier' <(security cms -D -i "$APP/embedded.mobileprovision") 2>/dev/null || true
+          codesign -d --entitlements :- "$APP"
+          unzip -t artifacts/LumaMoonCamera-iPhone16ProMax.ipa | tail -n 2
+          shasum -a 256 artifacts/LumaMoonCamera-iPhone16ProMax.ipa > artifacts/SHA256SUMS.txt
+          ls -lh artifacts/LumaMoonCamera-iPhone16ProMax.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LumaMoonCamera-signed-IPA
+          path: |
+            artifacts/LumaMoonCamera-iPhone16ProMax.ipa
+            artifacts/SHA256SUMS.txt
+            artifacts/model-report.json
+          retention-days: 14
