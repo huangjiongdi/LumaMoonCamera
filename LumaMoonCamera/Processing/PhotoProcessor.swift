@@ -9,6 +9,8 @@ struct ProcessedPhoto {
     let data: Data
     let thumbnail: UIImage?
     let warning: String?
+    let usedModel: Bool
+    let modelName: String
 }
 
 actor PhotoProcessor {
@@ -39,29 +41,39 @@ actor PhotoProcessor {
         }
         progress(0.12)
 
+        let model = options.mode == .moon ? SuperResolutionModelDefinition.moonModel : options.model
         let output: CGImage
+        var didUseModel = false
         do {
-            output = try engine.process(source, resolution: options.resolution, model: options.model, tuning: options.tuning, progress: { value in
+            output = try engine.process(source, resolution: options.resolution, model: model, tuning: options.tuning, progress: { value in
                 progress(0.12 + value * 0.78)
             })
+            didUseModel = true
         } catch {
+            let modelError = error
             do {
                 output = try engine.fallbackProcess(source, resolution: options.resolution, tuning: options.tuning)
-                warning = "所选模型暂不可用，已用兼容增强保存照片"
+                warning = "\(model.displayName) 模型处理失败：\(modelError.localizedDescription)；已用兼容增强保存照片"
             } catch {
                 output = source
-                warning = "内存或编码资源不足，已安全保存未超分照片；可改用较低像素重试"
+                warning = "\(model.displayName) 模型处理失败：\(modelError.localizedDescription)；内存或编码资源不足，已保存未超分照片"
             }
         }
 
         progress(0.92)
         let encoded = try encode(output, jpeg: options.tuning.jpegInsteadOfHEIF)
         if encoded.usedJPEGFallback && !options.tuning.jpegInsteadOfHEIF {
-            warning = "HEIF 编码不可用，已改用 JPEG 保存"
+            warning = [warning, "HEIF 编码不可用，已改用 JPEG 保存"].compactMap { $0 }.joined(separator: "；")
         }
         let thumbnail = makeThumbnail(output)
         progress(1)
-        return ProcessedPhoto(data: encoded.data, thumbnail: thumbnail, warning: warning)
+        return ProcessedPhoto(
+            data: encoded.data,
+            thumbnail: thumbnail,
+            warning: warning,
+            usedModel: didUseModel,
+            modelName: model.displayName
+        )
     }
 
     func handleMemoryWarning() {
