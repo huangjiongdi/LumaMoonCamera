@@ -34,11 +34,11 @@
 
 ## 已完成的云端验收
 
-- 构建：<https://github.com/huangjiongdi/LumaMoonCamera/actions/runs/52508618514>。
+- 构建：<https://github.com/huangjiongdi/LumaMoonCamera/actions/runs/52511260448>。
 - 发布：<https://github.com/huangjiongdi/LumaMoonCamera/releases/tag/v1.0.0>。
 - 5 项测试 0 失败、0 跳过；其中一项对十款内置模型逐一执行真实单块推理并生成目标图像。
 - Archive、Ad Hoc 导出、代码签名严格校验、应用标识与描述文件匹配、十个 `.mlmodelc` 数量检查及 IPA ZIP 完整性检查均通过。
-- IPA SHA-256：`2d2791055950f08a1b26320949fd704a7379ec3e276ab8d95242bbf20a7a9ce5`。
+- IPA SHA-256：`7e2dca28f2a87cf80edee4aaaae9e7a8d6100ba28ff0fac4b74c5b6860aa5718`。
 - 安装需要相机权限与相册“仅添加照片”权限；描述文件和签名证书有效至 2027-01-08，实际可用性以 Apple 签名服务状态为准。
 
 ## 模型与许可以及复现
