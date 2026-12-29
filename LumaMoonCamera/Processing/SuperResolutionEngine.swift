@@ -117,7 +117,8 @@ final class SuperResolutionEngine {
                     let right = (core.maxX * scaleX).rounded()
                     let top = (core.minY * scaleY).rounded()
                     let bottom = (core.maxY * scaleY).rounded()
-                    canvas.draw(useful, in: CGRect(x: left, y: top, width: right - left, height: bottom - top))
+                    let destinationY = CGFloat(target.height) - bottom
+                    canvas.draw(useful, in: CGRect(x: left, y: destinationY, width: right - left, height: bottom - top))
                 }
 
                 completed += 1
@@ -150,6 +151,9 @@ final class SuperResolutionEngine {
         var image = CIImage(cgImage: tile)
         let canvas = CGRect(x: 0, y: 0, width: tileSize, height: tileSize)
         let black = CIImage(color: CIColor(red: 0, green: 0, blue: 0)).cropped(to: canvas)
+        // CIImage uses a bottom-left origin, while CGImage cropping uses top-left pixels.
+        // Place partial tiles at the top so the matching output crop never reads the black padding.
+        image = image.transformed(by: CGAffineTransform(translationX: 0, y: CGFloat(tileSize - tile.height)))
         image = image.composited(over: black)
         if tuning.noiseReduction > 0.05 {
             image = image.applyingFilter("CINoiseReduction", parameters: [
