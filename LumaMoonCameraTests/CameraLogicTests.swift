@@ -81,7 +81,7 @@ final class CameraLogicTests: XCTestCase {
             )
             XCTAssertGreaterThan(result.width * result.height, 11_800_000, definition.id)
             XCTAssertLessThan(result.width * result.height, 12_200_000, definition.id)
-            try assertColorBlocks(fixture: fixture, result: result, columns: 4, rows: 5, accuracy: 72)
+            try assertColorBlocks(fixture: fixture, result: result, columns: 4, rows: 5, accuracy: 72, label: definition.id)
         }
     }
 
@@ -255,7 +255,7 @@ final class CameraLogicTests: XCTestCase {
         return context.makeImage()!
     }
 
-    private func assertColorBlocks(fixture: CGImage, result: CGImage, columns: Int, rows: Int, accuracy: Int = 12) throws {
+    private func assertColorBlocks(fixture: CGImage, result: CGImage, columns: Int, rows: Int, accuracy: Int = 12, label: String = "") throws {
         let blockWidth = CGFloat(fixture.width) / CGFloat(columns)
         let blockHeight = CGFloat(fixture.height) / CGFloat(rows)
         for row in 0..<rows {
@@ -266,9 +266,9 @@ final class CameraLogicTests: XCTestCase {
                 let x = min(result.width - 1, Int(sourceX / CGFloat(fixture.width) * CGFloat(result.width)))
                 let y = min(result.height - 1, Int(sourceY / CGFloat(fixture.height) * CGFloat(result.height)))
                 let pixel = try samplePixel(image: result, x: x, y: y)
-                XCTAssertEqual(Int(pixel[0]), Int(expected[0]), accuracy: accuracy, "red at block \(column),\(row)")
-                XCTAssertEqual(Int(pixel[1]), Int(expected[1]), accuracy: accuracy, "green at block \(column),\(row)")
-                XCTAssertEqual(Int(pixel[2]), Int(expected[2]), accuracy: accuracy, "blue at block \(column),\(row)")
+                XCTAssertEqual(Int(pixel[0]), Int(expected[0]), accuracy: accuracy, "\(label) red at block \(column),\(row)")
+                XCTAssertEqual(Int(pixel[1]), Int(expected[1]), accuracy: accuracy, "\(label) green at block \(column),\(row)")
+                XCTAssertEqual(Int(pixel[2]), Int(expected[2]), accuracy: accuracy, "\(label) blue at block \(column),\(row)")
             }
         }
     }
