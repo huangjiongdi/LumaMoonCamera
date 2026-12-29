@@ -26,6 +26,7 @@ final class CameraController: NSObject, ObservableObject {
     @Published var tuning = CaptureTuning()
     @Published private(set) var displayZoom: CGFloat = 1
     @Published private(set) var extraDigitalCrop: CGFloat = 1
+    @Published private(set) var lastBackupURL: URL?
 
     private var videoDeviceInput: AVCaptureDeviceInput?
     private var started = false
@@ -33,6 +34,8 @@ final class CameraController: NSObject, ObservableObject {
     private var groups: [UUID: CaptureGroup] = [:]
     private var photoGroupIDs: [Int64: UUID] = [:]
     private let zoomLock = NSLock()
+    private var zoomRequests = ZoomRequestState()
+    private var lastReportedProgress = 0.0
 
     private final class CaptureGroup {
         let options: ProcessingOptions
@@ -111,9 +114,16 @@ final class CameraController: NSObject, ObservableObject {
         guard newMode != mode, !isCapturing else { return }
         mode = newMode
         CameraHaptics.modeChanged()
+        resetZoomRequests()
         let targetZoom: CGFloat = newMode == .moon ? 5 : 1
         sessionQueue.async {
-            self.configureSession()
+            let wantsMainOnly = newMode == .superPixel
+            let isMainOnly = self.videoDeviceInput?.device.deviceType == .builtInWideAngleCamera
+            if self.videoDeviceInput == nil || wantsMainOnly != isMainOnly {
+                self.configureSession()
+            } else {
+                self.applyDeviceTuning(self.tuning)
+            }
             self.setZoomInternal(targetZoom)
         }
     }
@@ -122,7 +132,27 @@ final class CameraController: NSObject, ObservableObject {
         guard mode != .superPixel else { return }
         let clamped = min(200, max(0.5, value))
         DispatchQueue.main.async { self.displayZoom = clamped }
-        sessionQueue.async { self.setZoomInternal(clamped) }
+        zoomLock.lock()
+        let shouldSchedule = zoomRequests.enqueue(clamped)
+        zoomLock.unlock()
+        guard shouldSchedule else { return }
+        sessionQueue.async { self.drainZoomRequests() }
+    }
+
+    private func drainZoomRequests() {
+        while true {
+            zoomLock.lock()
+            let next = zoomRequests.next()
+            zoomLock.unlock()
+            guard let requested = next else { return }
+            setZoomInternal(requested)
+        }
+    }
+
+    private func resetZoomRequests() {
+        zoomLock.lock()
+        zoomRequests.reset()
+        zoomLock.unlock()
     }
 
     func setFlash() {
@@ -145,6 +175,8 @@ final class CameraController: NSObject, ObservableObject {
         isCapturing = true
         UIApplication.shared.isIdleTimerDisabled = true
         processingProgress = 0
+        lastReportedProgress = 0
+        lastBackupURL = nil
         statusMessage = timerSeconds > 0 ? "等待 \(timerSeconds) 秒" : "正在拍摄"
         CameraHaptics.shutter()
         let options = ProcessingOptions(
@@ -292,25 +324,32 @@ final class CameraController: NSObject, ObservableObject {
 
     private func setZoomInternal(_ requestedDisplayZoom: CGFloat) {
         guard let device = videoDeviceInput?.device else { return }
-        zoomLock.lock()
-        defer { zoomLock.unlock() }
         let requested = mode == .superPixel ? 1 : min(200, max(0.5, requestedDisplayZoom))
-        let virtualMultiplier: CGFloat = (device.deviceType == .builtInTripleCamera || device.deviceType == .builtInDualWideCamera) ? 2 : 1
-        let desiredNative = requested * virtualMultiplier
+        let switchOver = device.virtualDeviceSwitchOverVideoZoomFactors
+            .compactMap { CGFloat($0.doubleValue) }
+            .sorted()
+            .first
+        let isVirtual = device.deviceType == .builtInTripleCamera || device.deviceType == .builtInDualWideCamera
+        let virtualMultiplier = isVirtual ? (switchOver ?? 2) : 1
         let cap = max(1, min(device.activeFormat.videoMaxZoomFactor, device.maxAvailableVideoZoomFactor))
-        let native = min(cap, max(1, desiredNative))
-        let compensation = max(1, desiredNative / native)
-        do {
-            try device.lockForConfiguration()
-            if device.isRampingVideoZoom { device.cancelVideoZoomRamp() }
-            device.videoZoomFactor = native
-            device.unlockForConfiguration()
-            DispatchQueue.main.async {
-                self.displayZoom = requested
-                self.extraDigitalCrop = compensation
+        let plan = CameraZoomMapping.plan(requested: requested, virtualMultiplier: virtualMultiplier, maximumNative: cap)
+
+        // Sliding can produce hundreds of events. Coalescing is handled above; avoid another
+        // lock/ramp cancellation when the latest request already matches the hardware factor.
+        if abs(device.videoZoomFactor - plan.nativeFactor) > 0.0001 {
+            do {
+                try device.lockForConfiguration()
+                if device.isRampingVideoZoom { device.cancelVideoZoomRamp() }
+                device.videoZoomFactor = plan.nativeFactor
+                device.unlockForConfiguration()
+            } catch {
+                DispatchQueue.main.async { self.statusMessage = "变焦暂不可用，请轻点变焦环重试" }
+                return
             }
-        } catch {
-            DispatchQueue.main.async { self.statusMessage = "变焦暂不可用" }
+        }
+        DispatchQueue.main.async {
+            self.displayZoom = requested
+            self.extraDigitalCrop = plan.extraCrop
         }
     }
 
@@ -405,15 +444,23 @@ final class CameraController: NSObject, ObservableObject {
             guard let self else { return }
             do {
                 let result = try await self.processor.process(images: images, options: group.options) { progress in
-                    Task { @MainActor in self.processingProgress = progress }
+                    Task { @MainActor in
+                        guard self.isCapturing else { return }
+                        if progress >= 1 || progress - self.lastReportedProgress >= 0.005 {
+                            self.lastReportedProgress = progress
+                            self.processingProgress = progress
+                        }
+                    }
                 }
-                let libraryWarning = try await PhotoLibrarySaver.save(data: result.data)
+                let save = try await PhotoLibrarySaver.save(data: result.data)
                 await MainActor.run {
                     self.lastThumbnail = result.thumbnail
+                    self.lastBackupURL = save.backupURL
                     self.isCapturing = false
-                UIApplication.shared.isIdleTimerDisabled = false
+                    UIApplication.shared.isIdleTimerDisabled = false
                     self.processingProgress = 1
-                    self.statusMessage = libraryWarning ?? result.warning ?? "已保存 \(group.options.resolution.title) 超分照片"
+                    let processingMessage = result.warning ?? "已保存 \(group.options.resolution.title) · \(result.usedModel ? "\(result.modelName) 模型" : "兼容增强")"
+                    self.statusMessage = save.warning ?? processingMessage
                     CameraHaptics.saved()
                 }
             } catch {
