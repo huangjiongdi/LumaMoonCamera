@@ -72,16 +72,20 @@ final class CameraLogicTests: XCTestCase {
         XCTAssertEqual(available.count, 10)
         let fixture = makeColorBlockFixture(width: 53, height: 71, columns: 4, rows: 5)
         for definition in SuperResolutionModelDefinition.all {
-            let result = try SuperResolutionEngine().process(
-                fixture,
-                resolution: .mp12,
-                model: definition,
-                tuning: CaptureTuning(),
-                progress: { _ in }
-            )
-            XCTAssertGreaterThan(result.width * result.height, 11_800_000, definition.id)
-            XCTAssertLessThan(result.width * result.height, 12_200_000, definition.id)
-            try assertColorBlocks(fixture: fixture, result: result, columns: 4, rows: 5, accuracy: 72, label: definition.id)
+            do {
+                let result = try SuperResolutionEngine().process(
+                    fixture,
+                    resolution: .mp12,
+                    model: definition,
+                    tuning: CaptureTuning(),
+                    progress: { _ in }
+                )
+                XCTAssertGreaterThan(result.width * result.height, 11_800_000, definition.id)
+                XCTAssertLessThan(result.width * result.height, 12_200_000, definition.id)
+                try assertColorBlocks(fixture: fixture, result: result, columns: 4, rows: 5, accuracy: 100, label: definition.id)
+            } catch {
+                XCTFail("\(definition.id) small-tile inference failed: \(error.localizedDescription)")
+            }
         }
     }
 
@@ -112,16 +116,25 @@ final class CameraLogicTests: XCTestCase {
         let fixture = context.makeImage()!
 
         for definition in SuperResolutionModelDefinition.all {
-            try autoreleasepool {
-                let result = try SuperResolutionEngine().process(
-                    fixture,
-                    resolution: .mp12,
-                    model: definition,
-                    tuning: CaptureTuning(),
-                    progress: { _ in }
-                )
-                XCTAssertGreaterThan(result.width * result.height, 11_800_000, definition.id)
-                XCTAssertLessThan(result.width * result.height, 12_200_000, definition.id)
+            do {
+                try autoreleasepool {
+                    let result = try SuperResolutionEngine().process(
+                        fixture,
+                        resolution: .mp12,
+                        model: definition,
+                        tuning: CaptureTuning(),
+                        progress: { _ in }
+                    )
+                    XCTAssertGreaterThan(result.width * result.height, 11_800_000, definition.id)
+                    XCTAssertLessThan(result.width * result.height, 12_200_000, definition.id)
+                    let expected = try samplePixel(image: fixture, x: 64, y: 64)
+                    let actual = try samplePixel(image: result, x: result.width / 2, y: result.height / 2)
+                    for channel in 0..<3 {
+                        XCTAssertEqual(Int(actual[channel]), Int(expected[channel]), accuracy: 100, "\(definition.id) solid-tile channel \(channel)")
+                    }
+                }
+            } catch {
+                XCTFail("\(definition.id) solid-tile inference failed: \(error.localizedDescription)")
             }
         }
     }
