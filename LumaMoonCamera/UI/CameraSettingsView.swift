@@ -8,18 +8,25 @@ struct CameraSettingsView: View {
         NavigationStack {
             Form {
                 Section("超分模型") {
-                    Picker("模型", selection: $camera.selectedModel) {
-                        ForEach(SuperResolutionModelDefinition.all) { model in
-                            Text(model.displayName).tag(model)
+                    if camera.mode == .moon {
+                        Text("Real-ESRNet · 非生成式真实超分 · 4×")
+                        Text("超级月亮独立固定此模型，减少虚构月面纹理。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Picker("模型", selection: $camera.selectedModel) {
+                            ForEach(SuperResolutionModelDefinition.all) { model in
+                                Text(model.displayName).tag(model)
+                            }
                         }
+                        .pickerStyle(.menu)
+                        Text("\(camera.selectedModel.family) · \(camera.selectedModel.scale)× 原生倍率")
+                            .font(.caption)
+                        Text(camera.selectedModel.summary)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
-                    .pickerStyle(.menu)
-                    Text("\(camera.selectedModel.family) · \(camera.selectedModel.scale)× 原生倍率")
-                        .font(.caption)
-                    Text(camera.selectedModel.summary)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Text("一次只加载所选模型；大模型处理高像素照片需要更长时间。")
+                    Text("一次只加载所需模型；大模型处理高像素照片需要更长时间。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
