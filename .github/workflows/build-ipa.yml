@@ -70,6 +70,7 @@ jobs:
             LumaMoonCamera/Resources/Licenses
             artifacts/model-report.json
           key: coreml-ten-${{ hashFiles('Scripts/convert_models.py', 'Scripts/requirements.txt') }}
+          save-always: true
       - name: Install conversion dependencies
         if: steps.model-cache.outputs.cache-hit != 'true'
         run: python -m pip install -r Scripts/requirements.txt
@@ -120,6 +121,8 @@ jobs:
           mkdir -p "$PROFILE_DIR"
           echo "$BUILD_CERTIFICATE_BASE64" | base64 --decode > "$RUNNER_TEMP/signing.p12"
           echo "$BUILD_PROVISION_PROFILE_BASE64" | base64 --decode > "$RUNNER_TEMP/profile.mobileprovision"
+          P12_PASSWORD=$(printf '%s' "$P12_PASSWORD" | tr -d '\r\n')
+          openssl pkcs12 -in "$RUNNER_TEMP/signing.p12" -passin "pass:$P12_PASSWORD" -nokeys -clcerts -out /dev/null
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
