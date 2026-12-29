@@ -160,7 +160,19 @@ struct CameraRootView: View {
             Text(camera.statusMessage)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
+                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 12)
+                .multilineTextAlignment(.center)
+            if let backupURL = camera.lastBackupURL {
+                ShareLink(item: backupURL) {
+                    Label("导出备份", systemImage: "square.and.arrow.up")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(.ultraThinMaterial, in: Capsule())
+                }
+            }
             if camera.isCapturing {
                 ProgressView(value: camera.processingProgress)
                     .progressViewStyle(.linear)
