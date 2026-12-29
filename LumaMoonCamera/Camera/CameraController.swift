@@ -88,6 +88,7 @@ final class CameraController: NSObject, ObservableObject {
     }
 
     func applicationDidEnterBackground() {
+        UIApplication.shared.isIdleTimerDisabled = false
         sessionQueue.async {
             if self.session.isRunning { self.session.stopRunning() }
             DispatchQueue.main.async { self.isSessionRunning = false }
@@ -142,6 +143,7 @@ final class CameraController: NSObject, ObservableObject {
     func capturePhoto() {
         guard !isCapturing, isSessionRunning, !authorizationDenied else { return }
         isCapturing = true
+        UIApplication.shared.isIdleTimerDisabled = true
         processingProgress = 0
         statusMessage = timerSeconds > 0 ? "等待 \(timerSeconds) 秒" : "正在拍摄"
         CameraHaptics.shutter()
@@ -261,7 +263,7 @@ final class CameraController: NSObject, ObservableObject {
     private func makePhotoSettings(options: ProcessingOptions) -> AVCapturePhotoSettings? {
         guard let device = videoDeviceInput?.device else { return nil }
         let codec: AVVideoCodecType = options.tuning.jpegInsteadOfHEIF ? .jpeg : .hevc
-        guard photoOutput.availablePhotoPixelFormatTypes.contains(codec) else { return nil }
+        guard photoOutput.availablePhotoCodecTypes.contains(codec) else { return nil }
         let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: codec])
         settings.photoQualityPrioritization = .quality
         if #available(iOS 16.0, *) {
@@ -328,7 +330,7 @@ final class CameraController: NSObject, ObservableObject {
                 device.setExposureModeCustom(duration: duration, iso: iso)
             }
             if value.manualWhiteBalanceEnabled, device.isWhiteBalanceModeSupported(.locked) {
-                let temperature = AVCaptureDevice.WhiteBalanceTemperature(temperature: value.whiteBalanceKelvin, tint: 0)
+                let temperature = AVCaptureDevice.WhiteBalanceTemperatureAndTintValues(temperature: value.whiteBalanceKelvin, tint: 0)
                 let gains = device.deviceWhiteBalanceGains(for: temperature)
                 device.setWhiteBalanceModeLocked(with: gains)
             } else if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
@@ -390,6 +392,7 @@ final class CameraController: NSObject, ObservableObject {
             self.photoGroupIDs = self.photoGroupIDs.filter { $0.value != groupID }
             Task { @MainActor in
                 self.isCapturing = false
+                UIApplication.shared.isIdleTimerDisabled = false
                 self.statusMessage = error.localizedDescription
                 CameraHaptics.failure()
             }
@@ -408,6 +411,7 @@ final class CameraController: NSObject, ObservableObject {
                 await MainActor.run {
                     self.lastThumbnail = result.thumbnail
                     self.isCapturing = false
+                UIApplication.shared.isIdleTimerDisabled = false
                     self.processingProgress = 1
                     self.statusMessage = libraryWarning ?? result.warning ?? "已保存 \(group.options.resolution.title) 超分照片"
                     CameraHaptics.saved()
@@ -415,6 +419,7 @@ final class CameraController: NSObject, ObservableObject {
             } catch {
                 await MainActor.run {
                     self.isCapturing = false
+                UIApplication.shared.isIdleTimerDisabled = false
                     self.statusMessage = error.localizedDescription
                     CameraHaptics.failure()
                 }

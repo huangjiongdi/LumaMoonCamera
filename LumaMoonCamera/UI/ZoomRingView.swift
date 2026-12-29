@@ -100,7 +100,7 @@ struct ZoomRingView: View {
     }
 
     private func point(for value: CGFloat, center: CGPoint, radius: CGFloat) -> CGPoint {
-        let radians = angle(for: value) * Double.pi / 180
+        let radians = CGFloat(angle(for: value) * Double.pi / 180)
         return CGPoint(x: center.x + radius * cos(radians), y: center.y + radius * sin(radians))
     }
 

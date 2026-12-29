@@ -2,8 +2,16 @@ name: Test, Convert Models and Build IPA
 
 on:
   workflow_dispatch:
+    inputs:
+      validation_only:
+        description: 'Run only the fast Swift tests'
+        type: boolean
+        default: false
   push:
     branches: [main]
+
+permissions:
+  contents: write
 
 concurrency:
   group: luma-moon-build-${{ github.ref }}
@@ -35,8 +43,10 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             ONLY_ACTIVE_ARCH=YES | xcbeautify
 
-  convert-models:
-    name: Convert ten independent Core ML models
+  package-ipa:
+    if: ${{ !inputs.validation_only }}
+    name: Convert, infer, archive, sign and release
+    needs: [swift-test]
     runs-on: macos-15
     timeout-minutes: 240
     steps:
@@ -63,7 +73,7 @@ jobs:
       - name: Install conversion dependencies
         if: steps.model-cache.outputs.cache-hit != 'true'
         run: python -m pip install -r Scripts/requirements.txt
-      - name: Convert and validate ten model packages
+      - name: Convert ten independent Core ML models
         if: steps.model-cache.outputs.cache-hit != 'true'
         run: python Scripts/convert_models.py
       - name: Verify model packages and licenses
@@ -74,59 +84,29 @@ jobs:
           import json
           from pathlib import Path
           packages = sorted(Path('LumaMoonCamera/Resources/Models').glob('*.mlpackage'))
-          report = Path('artifacts/model-report.json')
-          if report.exists():
-              data = json.loads(report.read_text())
-              assert len(data) == 10 and len({m['id'] for m in data}) == 10
+          data = json.loads(Path('artifacts/model-report.json').read_text())
+          assert len(data) == 10 and len({m['id'] for m in data}) == 10
           for package in packages:
               assert (package / 'Manifest.json').is_file(), package
           print('Verified:', ', '.join(p.stem for p in packages))
           PY
-      - uses: actions/upload-artifact@v4
-        with:
-          name: coreml-models
-          path: LumaMoonCamera/Resources/Models/
-          retention-days: 2
-      - uses: actions/upload-artifact@v4
-        with:
-          name: model-licenses
-          path: LumaMoonCamera/Resources/Licenses/
-          retention-days: 2
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: model-report
-          path: |
-            artifacts/model-report.json
-            artifacts/model-errors.json
-          if-no-files-found: warn
-          retention-days: 7
-
-  package-ipa:
-    name: Archive, sign and inspect Ad Hoc IPA
-    needs: [swift-test, convert-models]
-    runs-on: macos-15
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: coreml-models
-          path: LumaMoonCamera/Resources/Models
-      - uses: actions/download-artifact@v4
-        with:
-          name: model-licenses
-          path: LumaMoonCamera/Resources/Licenses
-      - uses: actions/download-artifact@v4
-        with:
-          name: model-report
-          path: artifacts
       - name: Select Xcode and generate project
         run: |
           sudo xcode-select -s /Applications/Xcode_16.2.app/Contents/Developer
           brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
           brew list xcbeautify >/dev/null 2>&1 || brew install xcbeautify
           xcodegen generate --spec project.yml
+      - name: Run one-tile inference test for all ten models
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project LumaMoonCamera.xcodeproj \
+            -scheme LumaMoonCamera \
+            -configuration Debug \
+            -destination 'platform=iOS Simulator,name=iPhone 16 Pro Max,OS=latest' \
+            -derivedDataPath "$RUNNER_TEMP/ModelTestDerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            ONLY_ACTIVE_ARCH=YES | xcbeautify
       - name: Install signing certificate and profile
         env:
           BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
@@ -188,11 +168,19 @@ jobs:
           unzip -t artifacts/LumaMoonCamera-iPhone16ProMax.ipa | tail -n 2
           shasum -a 256 artifacts/LumaMoonCamera-iPhone16ProMax.ipa > artifacts/SHA256SUMS.txt
           ls -lh artifacts/LumaMoonCamera-iPhone16ProMax.ipa
-      - uses: actions/upload-artifact@v4
-        with:
-          name: LumaMoonCamera-signed-IPA
-          path: |
-            artifacts/LumaMoonCamera-iPhone16ProMax.ipa
-            artifacts/SHA256SUMS.txt
-            artifacts/model-report.json
-          retention-days: 14
+      - name: Publish signed IPA as a Release asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          FILES=(artifacts/LumaMoonCamera-iPhone16ProMax.ipa artifacts/SHA256SUMS.txt artifacts/model-report.json)
+          if gh release view v1.0.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload v1.0.0 "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create v1.0.0 "${FILES[@]}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title 'Luma Moon Camera v1.0.0' \
+              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. Includes ten independently converted Core ML super-resolution models. Camera access and Photos add-only permission are required.'
+          fi
+          gh release view v1.0.0 --repo "$GITHUB_REPOSITORY" --json url,assets

@@ -91,7 +91,7 @@ final class SuperResolutionEngine {
                     width: min(coreStep, source.width - coreX),
                     height: min(coreStep, source.height - coreY)
                 )
-                let tileRect = core.insetBy(dx: -overlap, dy: -overlap).intersection(imageBounds).integral
+                let tileRect = core.insetBy(dx: CGFloat(-overlap), dy: CGFloat(-overlap)).intersection(imageBounds).integral
                 guard !tileRect.isNull, !tileRect.isEmpty, let tile = source.cropping(to: tileRect) else {
                     throw ProcessingError.tileFailed
                 }

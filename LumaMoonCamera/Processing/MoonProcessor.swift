@@ -140,7 +140,7 @@ final class MoonProcessor {
     private func paddedMoonRect(_ rect: CGRect, image: CGImage) -> CGRect {
         let padding: CGFloat = 0.85
         var expanded = rect.insetBy(dx: -rect.width * padding / 2, dy: -rect.height * padding / 2)
-        let minimum = min(image.width, image.height) / 8
+        let minimum = CGFloat(min(image.width, image.height) / 8)
         if expanded.width < minimum {
             let delta = minimum - expanded.width
             expanded = expanded.insetBy(dx: -delta / 2, dy: -delta / 2)
