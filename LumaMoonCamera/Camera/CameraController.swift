@@ -330,7 +330,7 @@ final class CameraController: NSObject, ObservableObject {
                 device.setExposureModeCustom(duration: duration, iso: iso)
             }
             if value.manualWhiteBalanceEnabled, device.isWhiteBalanceModeSupported(.locked) {
-                let temperature = AVCaptureDevice.WhiteBalanceTemperatureAndTint(temperature: value.whiteBalanceKelvin, tint: 0)
+                let temperature = AVCaptureDevice.WhiteBalanceTemperatureAndTintValues(temperature: value.whiteBalanceKelvin, tint: 0)
                 let gains = device.deviceWhiteBalanceGains(for: temperature)
                 device.setWhiteBalanceModeLocked(with: gains)
             } else if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
