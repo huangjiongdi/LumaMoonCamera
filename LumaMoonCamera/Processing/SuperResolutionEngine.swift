@@ -141,8 +141,15 @@ final class SuperResolutionEngine {
             throw ProcessingError.modelUnavailable(definition.displayName)
         }
         let configuration = MLModelConfiguration()
-        configuration.computeUnits = .all
-        configuration.allowLowPrecisionAccumulationOnGPU = true
+        if definition.id == "SwinIR_Real_x2" {
+            // This GAN transformer can emit non-finite values through low-precision GPU/ANE
+            // accumulation. Keep it on the CPU/GPU path with full-precision accumulation.
+            configuration.computeUnits = .cpuAndGPU
+            configuration.allowLowPrecisionAccumulationOnGPU = false
+        } else {
+            configuration.computeUnits = .all
+            configuration.allowLowPrecisionAccumulationOnGPU = true
+        }
         let model = try MLModel(contentsOf: url, configuration: configuration)
         cachedModels[definition.id] = model
         return model
