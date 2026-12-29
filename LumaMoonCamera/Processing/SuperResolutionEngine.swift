@@ -23,7 +23,9 @@ final class SuperResolutionEngine {
         progress: @escaping (Double) -> Void
     ) throws -> CGImage {
         let model = try loadModel(definition)
-        return try renderTiled(source: source, resolution: resolution, tuning: tuning, progress: progress) { [self] input in
+        let workingSource = try prepareSource(source, resolution: resolution, modelScale: definition.scale)
+        progress(0.02)
+        return try renderTiled(source: workingSource, resolution: resolution, tuning: tuning, progress: progress) { [self] input in
             try predict(model: model, input: input)
         }
     }
@@ -286,6 +288,44 @@ final class SuperResolutionEngine {
         )
         guard status == kCVReturnSuccess, let result = buffer else { throw ProcessingError.insufficientMemory }
         return result
+    }
+
+    static func workingDimensions(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        targetPixels: Int,
+        modelScale: Int
+    ) -> (width: Int, height: Int) {
+        let sourcePixels = Double(sourceWidth * sourceHeight)
+        let scaleSquared = Double(max(1, modelScale * modelScale))
+        let budget = min(12_000_000, Double(targetPixels) / scaleSquared)
+        guard sourcePixels > budget, budget > 0 else { return (sourceWidth, sourceHeight) }
+        let factor = sqrt(budget / sourcePixels)
+        return (
+            max(2, Int((Double(sourceWidth) * factor).rounded()) & ~1),
+            max(2, Int((Double(sourceHeight) * factor).rounded()) & ~1)
+        )
+    }
+
+    private func prepareSource(_ source: CGImage, resolution: OutputResolution, modelScale: Int) throws -> CGImage {
+        let dimensions = Self.workingDimensions(
+            sourceWidth: source.width,
+            sourceHeight: source.height,
+            targetPixels: resolution.pixelCount,
+            modelScale: modelScale
+        )
+        guard dimensions.width != source.width || dimensions.height != source.height else { return source }
+        let image = CIImage(cgImage: source).applyingFilter("CILanczosScaleTransform", parameters: [
+            kCIInputScaleKey: CGFloat(dimensions.width) / CGFloat(source.width),
+            kCIInputAspectRatioKey: 1
+        ])
+        guard let resized = context.createCGImage(
+            image,
+            from: CGRect(x: 0, y: 0, width: dimensions.width, height: dimensions.height),
+            format: .RGBA8,
+            colorSpace: colorSpace
+        ) else { throw ProcessingError.insufficientMemory }
+        return resized
     }
 
     private func targetDimensions(source: CGImage, pixelCount: Int) throws -> (width: Int, height: Int) {
