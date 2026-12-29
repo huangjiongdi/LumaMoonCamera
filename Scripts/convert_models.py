@@ -127,9 +127,10 @@ def convert(spec: dict) -> dict:
     destination = OUTPUT / f"{spec['id']}.mlpackage"
     checkpoint = CACHE / f"{spec['id']}.pth"
     sha256 = download(spec["url"], checkpoint)
+    precision_name = "float32" if spec["id"] == "SwinIR_Real_x2" else "float16"
     if destination.exists():
         print(f"Using cached {destination.name}", flush=True)
-        return {**spec, "sha256": sha256, "cached": True}
+        return {**spec, "sha256": sha256, "precision": precision_name, "cached": True}
 
     print(f"Loading {spec['id']}", flush=True)
     if spec["kind"] == "spandrel":
@@ -165,7 +166,7 @@ def convert(spec: dict) -> dict:
         outputs=None,
         convert_to="mlprogram",
         minimum_deployment_target=ct.target.iOS17,
-        compute_precision=ct.precision.FLOAT16,
+        compute_precision=ct.precision.FLOAT32 if precision_name == "float32" else ct.precision.FLOAT16,
         compute_units=ct.ComputeUnit.ALL,
     )
     converted.author = "LumaMoonCamera build pipeline; source linked in MODEL_SOURCES.md"
@@ -176,7 +177,7 @@ def convert(spec: dict) -> dict:
     converted.save(str(destination))
     print(f"Saved {destination.name}", flush=True)
     del traced, converted, model
-    return {**spec, "sha256": sha256, "cached": False}
+    return {**spec, "sha256": sha256, "precision": precision_name, "cached": False}
 
 
 def main() -> None:
