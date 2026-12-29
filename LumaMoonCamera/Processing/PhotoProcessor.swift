@@ -22,7 +22,11 @@ actor PhotoProcessor {
     func process(images: [Data], options: ProcessingOptions, progress: @escaping (Double) -> Void) async throws -> ProcessedPhoto {
         guard !images.isEmpty else { throw ProcessingError.invalidImage }
         progress(0.02)
-        var decoded = try images.map { try decode($0) }
+        var decoded = try images.map { data in
+            try autoreleasepool {
+                try decode(data, maximumDimension: options.mode == .moon ? 2048 : nil)
+            }
+        }
         var warning: String?
 
         if options.mode == .moon {
@@ -80,10 +84,23 @@ actor PhotoProcessor {
         engine.removeCachedModels()
     }
 
-    private func decode(_ data: Data) throws -> CGImage {
+    private func decode(_ data: Data, maximumDimension: CGFloat? = nil) throws -> CGImage {
         guard let image = CIImage(data: data, options: [.applyOrientationProperty: true]) else { throw ProcessingError.invalidImage }
         let extent = image.extent.integral
         guard let output = context.createCGImage(image, from: extent, format: .RGBA8, colorSpace: colorSpace) else { throw ProcessingError.invalidImage }
+        if let maximumDimension, max(output.width, output.height) > Int(maximumDimension) {
+            let scale = maximumDimension / CGFloat(max(output.width, output.height))
+            let width = max(1, Int((CGFloat(output.width) * scale).rounded()))
+            let height = max(1, Int((CGFloat(output.height) * scale).rounded()))
+            let scaled = CIImage(cgImage: output).applyingFilter("CILanczosScaleTransform", parameters: [
+                kCIInputScaleKey: scale,
+                kCIInputAspectRatioKey: 1
+            ])
+            guard let resized = context.createCGImage(scaled, from: CGRect(x: 0, y: 0, width: width, height: height), format: .RGBA8, colorSpace: colorSpace) else {
+                throw ProcessingError.invalidImage
+            }
+            return resized
+        }
         return output
     }
 
