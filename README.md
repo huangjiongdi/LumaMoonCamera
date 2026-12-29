@@ -17,7 +17,7 @@
 
 200× 是数码变焦，不是 200× 光学变焦。超分能改善边缘和可辨认度，但无法恢复传感器未记录的真实细节；光照、大气、手持抖动和对焦都会影响结果。应用不会生成虚假月面。100MP / 200MP 处理耗时较长，请保持应用在前台。
 
-“不会闪退”无法仅靠云端构建对所有场景作绝对保证。仓库中的逻辑测试、编译、签名与包结构检查会执行；真机相机、长时 200MP 热态和全部十模型仍需在所登记 iPhone 上验收。
+“不会闪退”无法仅靠云端构建对所有场景作绝对保证。云端已对十款模型逐一执行真实单块推理，但真机相机、连续拍摄、长时 200MP 热态、200× 和月亮实拍仍需在所登记 iPhone 上验收。
 
 ## GitHub Actions 构建
 
@@ -30,7 +30,16 @@
 - `P12_PASSWORD`：p12 密码。
 - `KEYCHAIN_PASSWORD`：临时构建钥匙串密码。
 
-证书和描述文件不进入 Git 历史。构建成功后 IPA 上传到 Actions artifact，并发布到 `v1.0.0` Release。
+证书和描述文件不进入 Git 历史。构建成功后 IPA、`SHA256SUMS.txt` 和 `model-report.json` 直接发布到 `v1.0.0` Release，不使用中间 Actions artifacts。
+
+## 已完成的云端验收
+
+- 构建：<https://github.com/huangjiongdi/LumaMoonCamera/actions/runs/52508618514>。
+- 发布：<https://github.com/huangjiongdi/LumaMoonCamera/releases/tag/v1.0.0>。
+- 5 项测试 0 失败、0 跳过；其中一项对十款内置模型逐一执行真实单块推理并生成目标图像。
+- Archive、Ad Hoc 导出、代码签名严格校验、应用标识与描述文件匹配、十个 `.mlmodelc` 数量检查及 IPA ZIP 完整性检查均通过。
+- IPA SHA-256：`2d2791055950f08a1b26320949fd704a7379ec3e276ab8d95242bbf20a7a9ce5`。
+- 安装需要相机权限与相册“仅添加照片”权限；描述文件和签名证书有效至 2027-01-08，实际可用性以 Apple 签名服务状态为准。
 
 ## 模型与许可以及复现
 
