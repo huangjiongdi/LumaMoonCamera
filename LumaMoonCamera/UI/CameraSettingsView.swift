@@ -13,7 +13,7 @@ struct CameraSettingsView: View {
                             Text(model.displayName).tag(model)
                         }
                     }
-                    .pickerStyle(.navigationLink)
+                    .pickerStyle(.menu)
                     Text("\(camera.selectedModel.family) · \(camera.selectedModel.scale)× 原生倍率")
                         .font(.caption)
                     Text(camera.selectedModel.summary)
