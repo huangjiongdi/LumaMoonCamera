@@ -152,11 +152,11 @@ final class SuperResolutionEngine {
         let buffer = try pixelBuffer(width: tileSize, height: tileSize)
         var image = CIImage(cgImage: tile)
         let canvas = CGRect(x: 0, y: 0, width: tileSize, height: tileSize)
-        let black = CIImage(color: CIColor(red: 0, green: 0, blue: 0)).cropped(to: canvas)
         // CIImage uses a bottom-left origin, while CGImage cropping uses top-left pixels.
-        // Place partial tiles at the top so the matching output crop never reads the black padding.
+        // Place partial tiles at the top and extend real edge pixels instead of adding a black
+        // border, which can destabilize transformer/GAN models on tiny high-zoom crops.
         image = image.transformed(by: CGAffineTransform(translationX: 0, y: CGFloat(tileSize - tile.height)))
-        image = image.composited(over: black)
+        image = image.clampedToExtent().cropped(to: canvas)
         if tuning.noiseReduction > 0.05 {
             image = image.applyingFilter("CINoiseReduction", parameters: [
                 "inputNoiseLevel": 0.006 + tuning.noiseReduction * 0.018,
@@ -258,9 +258,15 @@ final class SuperResolutionEngine {
 
         for y in 0..<height {
             for x in 0..<width {
-                let r = UInt8(clamping: Int((max(0, min(1, value(0, y, x))) * 255).rounded()))
-                let g = UInt8(clamping: Int((max(0, min(1, value(1, y, x))) * 255).rounded()))
-                let b = UInt8(clamping: Int((max(0, min(1, value(2, y, x))) * 255).rounded()))
+                let red = value(0, y, x)
+                let green = value(1, y, x)
+                let blue = value(2, y, x)
+                guard red.isFinite, green.isFinite, blue.isFinite else {
+                    throw ProcessingError.modelOutputInvalid
+                }
+                let r = UInt8(clamping: Int((max(0, min(1, red)) * 255).rounded()))
+                let g = UInt8(clamping: Int((max(0, min(1, green)) * 255).rounded()))
+                let b = UInt8(clamping: Int((max(0, min(1, blue)) * 255).rounded()))
                 let pixel = base + y * bytesPerRow + x * 4
                 pixel[0] = b
                 pixel[1] = g
