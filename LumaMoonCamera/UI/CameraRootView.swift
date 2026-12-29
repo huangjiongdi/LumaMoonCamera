@@ -160,7 +160,19 @@ struct CameraRootView: View {
             Text(camera.statusMessage)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
+                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 12)
+                .multilineTextAlignment(.center)
+            if let backupURL = camera.lastBackupURL {
+                ShareLink(item: backupURL) {
+                    Label("导出备份", systemImage: "square.and.arrow.up")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(.ultraThinMaterial, in: Capsule())
+                }
+            }
             if camera.isCapturing {
                 ProgressView(value: camera.processingProgress)
                     .progressViewStyle(.linear)
@@ -168,7 +180,7 @@ struct CameraRootView: View {
                     .frame(height: 3)
             }
         }
-        .frame(height: 28)
+        .frame(minHeight: 28)
     }
 
     @ViewBuilder
@@ -214,7 +226,7 @@ struct CameraRootView: View {
             Button { showSettings = true } label: {
                 VStack(spacing: 3) {
                     Image(systemName: "brain.head.profile")
-                    Text(camera.selectedModel.displayName)
+                    Text(camera.mode == .moon ? SuperResolutionModelDefinition.moonModel.displayName : camera.selectedModel.displayName)
                         .font(.system(size: 8))
                         .lineLimit(1)
                 }

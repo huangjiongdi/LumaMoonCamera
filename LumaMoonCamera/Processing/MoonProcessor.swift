@@ -14,14 +14,21 @@ final class MoonProcessor {
     private lazy var context = CIContext(options: [.workingColorSpace: colorSpace, .cacheIntermediates: false])
 
     func process(images: [CGImage]) -> MoonProcessingResult? {
-        guard let base = images.first else { return nil }
+        guard let originalBase = images.first else { return nil }
+        // Three full-resolution captures plus aligned copies can exceed the per-app memory limit.
+        // Align and fuse at a bounded working size; the selected SR pipeline runs afterwards.
+        let fusionScale = min(1, 2048 / CGFloat(max(originalBase.width, originalBase.height)))
+        let prepared = images.compactMap { image in
+            autoreleasepool { resized(image, scale: fusionScale) }
+        }
+        guard let base = prepared.first else { return nil }
         var fused = base
         var fusedCount = 1
-        if images.count > 1 {
+        if prepared.count > 1 {
             let baseRect = CGRect(x: 0, y: 0, width: base.width, height: base.height)
             var accumulated: CIImage?
             var successful: [CGImage] = [base]
-            for image in images.dropFirst() {
+            for image in prepared.dropFirst() {
                 if image.width == base.width, image.height == base.height, let transform = alignmentTransform(base: base, floating: image) {
                     successful.append(image.transformed(by: transform) ?? image)
                 }

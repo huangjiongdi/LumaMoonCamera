@@ -33,7 +33,7 @@ struct CameraPreviewView: UIViewRepresentable {
         let scale = max(1, extraDigitalZoom)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        uiView.previewLayer.setAffineTransform(CGAffineTransform(scaleX: scale, y: scale))
+        uiView.previewLayer.setAffineTransform(scale > 1.0001 ? CGAffineTransform(scaleX: scale, y: scale) : .identity)
         if let connection = uiView.previewLayer.connection, connection.isVideoRotationAngleSupported(90) {
             connection.videoRotationAngle = 90
         }

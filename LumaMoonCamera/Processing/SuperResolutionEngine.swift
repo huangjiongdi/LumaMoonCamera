@@ -23,7 +23,9 @@ final class SuperResolutionEngine {
         progress: @escaping (Double) -> Void
     ) throws -> CGImage {
         let model = try loadModel(definition)
-        return try renderTiled(source: source, resolution: resolution, tuning: tuning, progress: progress) { [self] input in
+        let workingSource = try prepareSource(source, resolution: resolution, modelScale: definition.scale)
+        progress(0.02)
+        return try renderTiled(source: workingSource, resolution: resolution, tuning: tuning, progress: progress) { [self] input in
             try predict(model: model, input: input)
         }
     }
@@ -117,7 +119,8 @@ final class SuperResolutionEngine {
                     let right = (core.maxX * scaleX).rounded()
                     let top = (core.minY * scaleY).rounded()
                     let bottom = (core.maxY * scaleY).rounded()
-                    canvas.draw(useful, in: CGRect(x: left, y: top, width: right - left, height: bottom - top))
+                    let destinationY = CGFloat(target.height) - bottom
+                    canvas.draw(useful, in: CGRect(x: left, y: destinationY, width: right - left, height: bottom - top))
                 }
 
                 completed += 1
@@ -138,8 +141,15 @@ final class SuperResolutionEngine {
             throw ProcessingError.modelUnavailable(definition.displayName)
         }
         let configuration = MLModelConfiguration()
-        configuration.computeUnits = .all
-        configuration.allowLowPrecisionAccumulationOnGPU = true
+        if definition.id == "SwinIR_Real_x2" {
+            // This GAN transformer can emit non-finite values through low-precision GPU/ANE
+            // accumulation. Keep it on the CPU/GPU path with full-precision accumulation.
+            configuration.computeUnits = .cpuAndGPU
+            configuration.allowLowPrecisionAccumulationOnGPU = false
+        } else {
+            configuration.computeUnits = .all
+            configuration.allowLowPrecisionAccumulationOnGPU = true
+        }
         let model = try MLModel(contentsOf: url, configuration: configuration)
         cachedModels[definition.id] = model
         return model
@@ -149,8 +159,11 @@ final class SuperResolutionEngine {
         let buffer = try pixelBuffer(width: tileSize, height: tileSize)
         var image = CIImage(cgImage: tile)
         let canvas = CGRect(x: 0, y: 0, width: tileSize, height: tileSize)
-        let black = CIImage(color: CIColor(red: 0, green: 0, blue: 0)).cropped(to: canvas)
-        image = image.composited(over: black)
+        // CIImage uses a bottom-left origin, while CGImage cropping uses top-left pixels.
+        // Place partial tiles at the top and extend real edge pixels instead of adding a black
+        // border, which can destabilize transformer/GAN models on tiny high-zoom crops.
+        image = image.transformed(by: CGAffineTransform(translationX: 0, y: CGFloat(tileSize - tile.height)))
+        image = image.clampedToExtent().cropped(to: canvas)
         if tuning.noiseReduction > 0.05 {
             image = image.applyingFilter("CINoiseReduction", parameters: [
                 "inputNoiseLevel": 0.006 + tuning.noiseReduction * 0.018,
@@ -252,9 +265,15 @@ final class SuperResolutionEngine {
 
         for y in 0..<height {
             for x in 0..<width {
-                let r = UInt8(clamping: Int((max(0, min(1, value(0, y, x))) * 255).rounded()))
-                let g = UInt8(clamping: Int((max(0, min(1, value(1, y, x))) * 255).rounded()))
-                let b = UInt8(clamping: Int((max(0, min(1, value(2, y, x))) * 255).rounded()))
+                let red = value(0, y, x)
+                let green = value(1, y, x)
+                let blue = value(2, y, x)
+                guard red.isFinite, green.isFinite, blue.isFinite else {
+                    throw ProcessingError.modelOutputInvalid
+                }
+                let r = UInt8(clamping: Int((max(0, min(1, red)) * 255).rounded()))
+                let g = UInt8(clamping: Int((max(0, min(1, green)) * 255).rounded()))
+                let b = UInt8(clamping: Int((max(0, min(1, blue)) * 255).rounded()))
                 let pixel = base + y * bytesPerRow + x * 4
                 pixel[0] = b
                 pixel[1] = g
@@ -282,6 +301,44 @@ final class SuperResolutionEngine {
         )
         guard status == kCVReturnSuccess, let result = buffer else { throw ProcessingError.insufficientMemory }
         return result
+    }
+
+    static func workingDimensions(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        targetPixels: Int,
+        modelScale: Int
+    ) -> (width: Int, height: Int) {
+        let sourcePixels = Double(sourceWidth * sourceHeight)
+        let scaleSquared = Double(max(1, modelScale * modelScale))
+        let budget = min(12_000_000, Double(targetPixels) / scaleSquared)
+        guard sourcePixels > budget, budget > 0 else { return (sourceWidth, sourceHeight) }
+        let factor = sqrt(budget / sourcePixels)
+        return (
+            max(2, Int((Double(sourceWidth) * factor).rounded()) & ~1),
+            max(2, Int((Double(sourceHeight) * factor).rounded()) & ~1)
+        )
+    }
+
+    private func prepareSource(_ source: CGImage, resolution: OutputResolution, modelScale: Int) throws -> CGImage {
+        let dimensions = Self.workingDimensions(
+            sourceWidth: source.width,
+            sourceHeight: source.height,
+            targetPixels: resolution.pixelCount,
+            modelScale: modelScale
+        )
+        guard dimensions.width != source.width || dimensions.height != source.height else { return source }
+        let image = CIImage(cgImage: source).applyingFilter("CILanczosScaleTransform", parameters: [
+            kCIInputScaleKey: CGFloat(dimensions.width) / CGFloat(source.width),
+            kCIInputAspectRatioKey: 1
+        ])
+        guard let resized = context.createCGImage(
+            image,
+            from: CGRect(x: 0, y: 0, width: dimensions.width, height: dimensions.height),
+            format: .RGBA8,
+            colorSpace: colorSpace
+        ) else { throw ProcessingError.insufficientMemory }
+        return resized
     }
 
     private func targetDimensions(source: CGImage, pixelCount: Int) throws -> (width: Int, height: Int) {
