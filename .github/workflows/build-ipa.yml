@@ -96,8 +96,10 @@ jobs:
         if: always()
         with:
           name: model-report
-          path: artifacts/model-report.json
-          if-no-files-found: error
+          path: |
+            artifacts/model-report.json
+            artifacts/model-errors.json
+          if-no-files-found: warn
           retention-days: 7
 
   package-ipa:
@@ -145,7 +147,8 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
           security default-keychain -d user -s "$KEYCHAIN_PATH"
-          PROFILE_UUID=$(/usr/libexec/PlistBuddy -c 'Print UUID' /dev/stdin < <(security cms -D -i "$RUNNER_TEMP/profile.mobileprovision"))
+          security cms -D -i "$RUNNER_TEMP/profile.mobileprovision" > "$RUNNER_TEMP/profile.plist"
+          PROFILE_UUID=$(/usr/libexec/PlistBuddy -c 'Print UUID' "$RUNNER_TEMP/profile.plist")
           test "$PROFILE_UUID" = "c2619af0-8701-4afa-b741-f09f8c8820fb"
           cp "$RUNNER_TEMP/profile.mobileprovision" "$PROFILE_DIR/$PROFILE_UUID.mobileprovision"
           security find-identity -v -p codesigning "$KEYCHAIN_PATH"
@@ -178,7 +181,9 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$APP"
           MODEL_COUNT=$(find "$APP" -maxdepth 1 -name '*.mlmodelc' | wc -l | tr -d ' ')
           test "$MODEL_COUNT" = "10"
-          /usr/libexec/PlistBuddy -c 'Print application-identifier' <(security cms -D -i "$APP/embedded.mobileprovision") 2>/dev/null || true
+          security cms -D -i "$APP/embedded.mobileprovision" > "$RUNNER_TEMP/embedded-profile.plist"
+          EMBEDDED_ID=$(/usr/libexec/PlistBuddy -c 'Print Entitlements:application-identifier' "$RUNNER_TEMP/embedded-profile.plist")
+          test "$EMBEDDED_ID" = "VVAG93HGLX.app.apple6651.lynx3542"
           codesign -d --entitlements :- "$APP"
           unzip -t artifacts/LumaMoonCamera-iPhone16ProMax.ipa | tail -n 2
           shasum -a 256 artifacts/LumaMoonCamera-iPhone16ProMax.ipa > artifacts/SHA256SUMS.txt

@@ -57,11 +57,27 @@ final class MoonProcessor {
 
     private func alignmentTransform(base: CGImage, floating: CGImage) -> CGAffineTransform? {
         autoreleasepool {
-            let request = VNTranslationalImageRegistrationRequest(targetedCGImage: base, options: [:])
-            let handler = VNImageRequestHandler(cgImage: floating, options: [:])
+            let scale = min(1, 1024 / CGFloat(max(base.width, base.height)))
+            guard let smallBase = resized(base, scale: scale),
+                  let smallFloating = resized(floating, scale: scale) else { return nil }
+            let request = VNTranslationalImageRegistrationRequest(targetedCGImage: smallBase, options: [:])
+            let handler = VNImageRequestHandler(cgImage: smallFloating, options: [:])
             try? handler.perform([request])
-            return (request.results?.first as? VNImageTranslationAlignmentObservation)?.alignmentTransform
+            guard var transform = (request.results?.first as? VNImageTranslationAlignmentObservation)?.alignmentTransform else { return nil }
+            transform.tx /= scale
+            transform.ty /= scale
+            return transform
         }
+    }
+
+    private func resized(_ image: CGImage, scale: CGFloat) -> CGImage? {
+        let width = max(1, Int((CGFloat(image.width) * scale).rounded()))
+        let height = max(1, Int((CGFloat(image.height) * scale).rounded()))
+        let scaled = CIImage(cgImage: image).applyingFilter("CILanczosScaleTransform", parameters: [
+            kCIInputScaleKey: scale,
+            kCIInputAspectRatioKey: 1
+        ])
+        return context.createCGImage(scaled, from: CGRect(x: 0, y: 0, width: width, height: height), format: .RGBA8, colorSpace: colorSpace)
     }
 
     private func detectMoon(in image: CGImage) -> CGRect? {

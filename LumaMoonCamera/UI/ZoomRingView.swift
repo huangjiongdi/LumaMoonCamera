@@ -2,7 +2,6 @@ import SwiftUI
 
 struct ZoomRingView: View {
     @Binding var zoom: CGFloat
-    let onChanged: (CGFloat) -> Void
     private let stops: [CGFloat] = [0.5, 1, 2, 5, 10, 30, 50, 100, 150, 200]
     @State private var lastTick: Int?
 
@@ -115,7 +114,6 @@ struct ZoomRingView: View {
     private func update(_ value: CGFloat, snap: Bool) {
         let clamped = min(200, max(0.5, value))
         zoom = clamped
-        onChanged(clamped)
         if let nearest = stops.enumerated().min(by: { abs(log($0.element / clamped)) < abs(log($1.element / clamped)) }), abs(log(nearest.element / clamped)) < 0.07, nearest.offset != lastTick {
             CameraHaptics.zoomTick()
             lastTick = nearest.offset

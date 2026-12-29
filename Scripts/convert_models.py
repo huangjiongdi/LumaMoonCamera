@@ -44,8 +44,8 @@ LICENSES = {
     "RFDN-MIT.txt": "https://raw.githubusercontent.com/njulj/RFDN/master/LICENSE",
     "SwinIR-Apache-2.0.txt": "https://raw.githubusercontent.com/JingyunLiang/SwinIR/main/LICENSE",
     "Swin2SR-Apache-2.0.txt": "https://raw.githubusercontent.com/mv-lab/swin2sr/main/LICENSE",
-    "KAIR-Apache-2.0.txt": "https://raw.githubusercontent.com/cszn/KAIR/master/LICENSE",
-    "Swift-SRGAN-MIT.txt": "https://raw.githubusercontent.com/Koushik0901/Swift-SRGAN/master/LICENSE",
+    "KAIR-MIT.txt": "https://raw.githubusercontent.com/cszn/KAIR/master/LICENSE",
+    "Swift-SRGAN-CC0-1.0.txt": "https://raw.githubusercontent.com/Koushik0901/Swift-SRGAN/master/LICENSE",
     "Spandrel-MIT.txt": "https://raw.githubusercontent.com/chaiNNer-org/spandrel/main/LICENSE",
 }
 
@@ -106,6 +106,23 @@ def load_custom_model(spec: dict, checkpoint: Path) -> torch.nn.Module:
         sys.path.pop(0)
 
 
+def freeze_swin_attention_masks(model: torch.nn.Module) -> int:
+    """Precompute fixed-size masks so Core ML never traces in-place negative slices."""
+    patched = 0
+    for module in model.modules():
+        if module.__class__.__name__ != "SwinTransformerBlock":
+            continue
+        module.input_resolution = (TILE, TILE)
+        if module.shift_size > 0:
+            module.attn_mask = module.calculate_mask((TILE, TILE))
+        else:
+            module.attn_mask = None
+        patched += 1
+    if patched:
+        print(f"Precomputed fixed attention masks for {patched} Swin blocks", flush=True)
+    return patched
+
+
 def convert(spec: dict) -> dict:
     destination = OUTPUT / f"{spec['id']}.mlpackage"
     checkpoint = CACHE / f"{spec['id']}.pth"
@@ -123,9 +140,16 @@ def convert(spec: dict) -> dict:
     model = model.float().cpu().eval()
     example = torch.rand(1, 3, TILE, TILE, dtype=torch.float32)
     with torch.no_grad():
+        is_swin = any(module.__class__.__name__ == "SwinTransformerBlock" for module in model.modules())
+        reference = model(example) if is_swin else None
+        if isinstance(reference, (tuple, list)):
+            reference = reference[-1]
+        freeze_swin_attention_masks(model)
         output = model(example)
         if isinstance(output, (tuple, list)):
             output = output[-1]
+        if reference is not None:
+            torch.testing.assert_close(output, reference, rtol=1e-4, atol=1e-5)
         if not isinstance(output, torch.Tensor) or output.ndim != 4:
             raise RuntimeError(f"Unexpected output from {spec['id']}: {type(output)}")
         actual_scale = output.shape[-1] // TILE
@@ -163,16 +187,27 @@ def main() -> None:
     if not selected:
         raise SystemExit("No matching models")
     torch.set_num_threads(max(1, min(4, os.cpu_count() or 2)))
-    report = [convert(spec) for spec in selected]
+    report = []
+    errors = {}
+    report_path = ROOT / "artifacts" / "model-report.json"
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    for spec in selected:
+        try:
+            report.append(convert(spec))
+            report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+        except Exception as error:
+            errors[spec["id"]] = f"{type(error).__name__}: {error}"
+            print(f"ERROR converting {spec['id']}: {errors[spec['id']]}", flush=True)
     for filename, url in LICENSES.items():
         target = ROOT / "LumaMoonCamera" / "Resources" / "Licenses" / filename
         download(url, target)
     if not args.only:
         missing = [m["id"] for m in MODELS if not (OUTPUT / f"{m['id']}.mlpackage").exists()]
         if missing:
-            raise RuntimeError(f"Missing converted packages: {missing}")
-    report_path = ROOT / "artifacts" / "model-report.json"
-    report_path.parent.mkdir(parents=True, exist_ok=True)
+            errors["missing"] = ", ".join(missing)
+    if errors:
+        (ROOT / "artifacts" / "model-errors.json").write_text(json.dumps(errors, indent=2, ensure_ascii=False), encoding="utf-8")
+        raise RuntimeError(f"Model conversion failures: {errors}")
     report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"Converted/verified {len(report)} model(s); report: {report_path}", flush=True)
 

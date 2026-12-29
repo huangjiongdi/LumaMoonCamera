@@ -38,6 +38,8 @@ final class CameraController: NSObject, ObservableObject {
         let options: ProcessingOptions
         let expected: Int
         var images: [Data] = []
+        var completed = 0
+        var lastError: Error?
         init(options: ProcessingOptions, expected: Int) {
             self.options = options
             self.expected = expected
@@ -52,6 +54,7 @@ final class CameraController: NSObject, ObservableObject {
         super.init()
         NotificationCenter.default.addObserver(self, selector: #selector(sessionRuntimeError(_:)), name: .AVCaptureSessionRuntimeError, object: session)
         NotificationCenter.default.addObserver(self, selector: #selector(sessionWasInterrupted(_:)), name: .AVCaptureSessionWasInterrupted, object: session)
+        NotificationCenter.default.addObserver(self, selector: #selector(sessionInterruptionEnded(_:)), name: .AVCaptureSessionInterruptionEnded, object: session)
         NotificationCenter.default.addObserver(self, selector: #selector(memoryWarning), name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
     }
 
@@ -69,6 +72,7 @@ final class CameraController: NSObject, ObservableObject {
             await MainActor.run {
                 self.authorizationDenied = !granted
                 self.statusMessage = granted ? "正在启动相机" : "请在系统设置中允许相机权限"
+                if !granted { self.started = false }
             }
             guard granted else { return }
             self.sessionQueue.async {
@@ -91,7 +95,11 @@ final class CameraController: NSObject, ObservableObject {
     }
 
     func applicationWillEnterForeground() {
-        guard started, !authorizationDenied else { return }
+        if authorizationDenied || !started {
+            started = false
+            start()
+            return
+        }
         sessionQueue.async {
             if !self.session.isRunning { self.session.startRunning() }
             DispatchQueue.main.async { self.isSessionRunning = self.session.isRunning }
@@ -253,7 +261,7 @@ final class CameraController: NSObject, ObservableObject {
     private func makePhotoSettings(options: ProcessingOptions) -> AVCapturePhotoSettings? {
         guard let device = videoDeviceInput?.device else { return nil }
         let codec: AVVideoCodecType = options.tuning.jpegInsteadOfHEIF ? .jpeg : .hevc
-        guard photoOutput.availablePhotoPixelFormatTypes.contains(AVVideoCodecType.hevc) || codec == .jpeg else { return nil }
+        guard photoOutput.availablePhotoPixelFormatTypes.contains(codec) else { return nil }
         let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: codec])
         settings.photoQualityPrioritization = .quality
         if #available(iOS 16.0, *) {
@@ -344,8 +352,14 @@ final class CameraController: NSObject, ObservableObject {
 
     @objc private func sessionRuntimeError(_ notification: Notification) {
         sessionQueue.async {
+            if let error = notification.userInfo?[AVCaptureSessionErrorKey] as? AVError, error.code == .mediaServicesWereReset {
+                self.configureSession()
+            }
             if !self.session.isRunning { self.session.startRunning() }
-            DispatchQueue.main.async { self.statusMessage = "相机已自动恢复" }
+            DispatchQueue.main.async {
+                self.isSessionRunning = self.session.isRunning
+                self.statusMessage = self.session.isRunning ? "相机已自动恢复" : "相机恢复失败，请重新进入应用"
+            }
         }
     }
 
@@ -353,9 +367,20 @@ final class CameraController: NSObject, ObservableObject {
         DispatchQueue.main.async { self.isSessionRunning = false }
     }
 
+    @objc private func sessionInterruptionEnded(_ notification: Notification) {
+        sessionQueue.async {
+            if !self.session.isRunning { self.session.startRunning() }
+            DispatchQueue.main.async {
+                self.isSessionRunning = self.session.isRunning
+                self.statusMessage = self.session.isRunning ? "相机已恢复" : "相机暂不可用"
+            }
+        }
+    }
+
     @objc private func memoryWarning() {
+        Task { await self.processor.handleMemoryWarning() }
         DispatchQueue.main.async {
-            self.statusMessage = "内存紧张，处理时会自动使用保守分块"
+            self.statusMessage = "内存紧张，将使用保守分块；失败时保留原始照片"
         }
     }
 
@@ -403,18 +428,20 @@ extension CameraController: AVCapturePhotoCaptureDelegate {
         photoDelegateQueue.async {
             let id = photo.resolvedSettings.uniqueID
             guard let groupID = self.photoGroupIDs.removeValue(forKey: id), let group = self.groups[groupID] else { return }
+            group.completed += 1
             if let error {
-                self.finishGroupWithError(groupID, error)
-                return
+                group.lastError = error
+            } else if let data = photo.fileDataRepresentation() {
+                group.images.append(data)
+            } else {
+                group.lastError = CameraError.emptyPhoto
             }
-            guard let data = photo.fileDataRepresentation() else {
-                self.finishGroupWithError(groupID, CameraError.emptyPhoto)
-                return
-            }
-            group.images.append(data)
-            if group.images.count == group.expected {
-                self.groups.removeValue(forKey: groupID)
-                self.photoGroupIDs = self.photoGroupIDs.filter { $0.value != groupID }
+            guard group.completed >= group.expected else { return }
+            self.groups.removeValue(forKey: groupID)
+            self.photoGroupIDs = self.photoGroupIDs.filter { $0.value != groupID }
+            if group.images.isEmpty {
+                self.finishGroupWithError(groupID, group.lastError ?? CameraError.emptyPhoto)
+            } else {
                 self.processGroup(groupID, group)
             }
         }

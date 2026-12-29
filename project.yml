@@ -13,6 +13,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.apple6651.lynx3542
         PRODUCT_NAME: LumaMoonCamera
+        PRODUCT_MODULE_NAME: LumaMoonCamera
         INFOPLIST_FILE: LumaMoonCamera/Info.plist
         CODE_SIGN_ENTITLEMENTS: LumaMoonCamera/LumaMoonCamera.entitlements
         DEVELOPMENT_TEAM: VVAG93HGLX
@@ -34,9 +35,14 @@ targets:
     platform: iOS
     sources:
       - path: LumaMoonCameraTests
+    dependencies:
+      - target: LumaMoonCamera
+        embed: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.apple6651.lynx3542.tests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/LumaMoonCamera.app/LumaMoonCamera"
+        BUNDLE_LOADER: "$(TEST_HOST)"
         SWIFT_VERSION: "5.0"
         DEVELOPMENT_TEAM: VVAG93HGLX
         CODE_SIGNING_ALLOWED: NO

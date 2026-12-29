@@ -44,11 +44,14 @@ actor PhotoProcessor {
             output = try engine.process(source, resolution: options.resolution, model: options.model, tuning: options.tuning, progress: { value in
                 progress(0.12 + value * 0.78)
             })
-        } catch ProcessingError.insufficientMemory {
-            throw ProcessingError.insufficientMemory
         } catch {
-            output = try engine.fallbackProcess(source, resolution: options.resolution, tuning: options.tuning)
-            warning = "所选模型暂不可用，已用兼容增强保存照片"
+            do {
+                output = try engine.fallbackProcess(source, resolution: options.resolution, tuning: options.tuning)
+                warning = "所选模型暂不可用，已用兼容增强保存照片"
+            } catch {
+                output = source
+                warning = "内存或编码资源不足，已安全保存未超分照片；可改用较低像素重试"
+            }
         }
 
         progress(0.92)
@@ -59,6 +62,10 @@ actor PhotoProcessor {
         let thumbnail = makeThumbnail(output)
         progress(1)
         return ProcessedPhoto(data: encoded.data, thumbnail: thumbnail, warning: warning)
+    }
+
+    func handleMemoryWarning() {
+        engine.removeCachedModels()
     }
 
     private func decode(_ data: Data) throws -> CGImage {

@@ -15,11 +15,48 @@ final class SuperResolutionEngine {
     ])
     private var cachedModels: [String: MLModel] = [:]
 
-    func process(_ source: CGImage, resolution: OutputResolution, model definition: SuperResolutionModelDefinition, tuning: CaptureTuning, progress: @escaping (Double) -> Void) throws -> CGImage {
+    func process(
+        _ source: CGImage,
+        resolution: OutputResolution,
+        model definition: SuperResolutionModelDefinition,
+        tuning: CaptureTuning,
+        progress: @escaping (Double) -> Void
+    ) throws -> CGImage {
+        let model = try loadModel(definition)
+        return try renderTiled(source: source, resolution: resolution, tuning: tuning, progress: progress) { [self] input in
+            try predict(model: model, input: input)
+        }
+    }
+
+    func fallbackProcess(
+        _ source: CGImage,
+        resolution: OutputResolution,
+        tuning: CaptureTuning
+    ) throws -> CGImage {
+        try renderTiled(source: source, resolution: resolution, tuning: tuning, progress: { _ in }) { [self] input in
+            let image = CIImage(cvPixelBuffer: input)
+            guard let output = context.createCGImage(image, from: image.extent, format: .RGBA8, colorSpace: colorSpace) else {
+                throw ProcessingError.encodingFailed
+            }
+            return output
+        }
+    }
+
+    func removeCachedModels() {
+        cachedModels.removeAll()
+    }
+
+    private func renderTiled(
+        source: CGImage,
+        resolution: OutputResolution,
+        tuning: CaptureTuning,
+        progress: @escaping (Double) -> Void,
+        inference: (CVPixelBuffer) throws -> CGImage
+    ) throws -> CGImage {
         guard source.width > 0, source.height > 0 else { throw ProcessingError.invalidImage }
         let target = try targetDimensions(source: source, pixelCount: resolution.pixelCount)
-        let bytes = target.width * target.height * 4
-        guard target.width <= 16_384, target.height <= 16_384, bytes <= 850_000_000 else {
+        let byteCount = target.width * target.height * 4
+        guard target.width <= 16_384, target.height <= 16_384, byteCount <= 850_000_000 else {
             throw ProcessingError.insufficientMemory
         }
         guard let canvas = CGContext(
@@ -32,47 +69,60 @@ final class SuperResolutionEngine {
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { throw ProcessingError.insufficientMemory }
 
-        let scaleX = CGFloat(target.width) / CGFloat(source.width)
-        let scaleY = CGFloat(target.height) / CGFloat(source.height)
         canvas.interpolationQuality = .high
         canvas.setFillColor(UIColor.black.cgColor)
         canvas.fill(CGRect(x: 0, y: 0, width: target.width, height: target.height))
-        canvas.translateBy(x: 0, y: CGFloat(target.height))
-        canvas.scaleBy(x: 1, y: -1)
 
-        let model = try loadModel(definition)
-        let step = tileSize - overlap * 2
-        let xs = positions(length: source.width, step: step)
-        let ys = positions(length: source.height, step: step)
-        let total = xs.count * ys.count
+        let scaleX = CGFloat(target.width) / CGFloat(source.width)
+        let scaleY = CGFloat(target.height) / CGFloat(source.height)
+        let coreStep = tileSize - overlap * 2
+        let columns = Int(ceil(Double(source.width) / Double(coreStep)))
+        let rows = Int(ceil(Double(source.height) / Double(coreStep)))
+        let total = columns * rows
         var completed = 0
+        let imageBounds = CGRect(x: 0, y: 0, width: source.width, height: source.height)
 
-        for y in ys {
-            for x in xs {
+        for coreY in stride(from: 0, to: source.height, by: coreStep) {
+            for coreX in stride(from: 0, to: source.width, by: coreStep) {
                 try Task.checkCancellation()
-                let tileWidth = min(tileSize, source.width - x)
-                let tileHeight = min(tileSize, source.height - y)
-                let tileRect = CGRect(x: x, y: y, width: tileWidth, height: tileHeight)
-                guard let tile = source.cropping(to: tileRect) else { throw ProcessingError.tileFailed }
-                let left = x == 0 ? 0 : min(overlap, tileWidth / 4)
-                let top = y == 0 ? 0 : min(overlap, tileHeight / 4)
-                let right = x + tileWidth >= source.width ? 0 : min(overlap, tileWidth / 4)
-                let bottom = y + tileHeight >= source.height ? 0 : min(overlap, tileHeight / 4)
-                let core = CGRect(x: x + left, y: y + top, width: tileWidth - left - right, height: tileHeight - top - bottom)
+                let core = CGRect(
+                    x: coreX,
+                    y: coreY,
+                    width: min(coreStep, source.width - coreX),
+                    height: min(coreStep, source.height - coreY)
+                )
+                let tileRect = core.insetBy(dx: -overlap, dy: -overlap).intersection(imageBounds).integral
+                guard !tileRect.isNull, !tileRect.isEmpty, let tile = source.cropping(to: tileRect) else {
+                    throw ProcessingError.tileFailed
+                }
 
                 try autoreleasepool {
                     let input = try makeInputBuffer(tile: tile, tuning: tuning)
-                    let output = try predict(model: model, input: input)
-                    let modelScale = output.width / tileSize
-                    guard modelScale > 0 else { throw ProcessingError.modelOutputInvalid }
-                    let keep = CGRect(x: left * modelScale, y: top * modelScale, width: core.width * modelScale, height: core.height * modelScale).integral
+                    let output = try inference(input)
+                    let modelScaleX = CGFloat(output.width) / CGFloat(tileSize)
+                    let modelScaleY = CGFloat(output.height) / CGFloat(tileSize)
+                    guard modelScaleX > 0, modelScaleY > 0 else { throw ProcessingError.modelOutputInvalid }
+                    let offsetX = core.minX - tileRect.minX
+                    let offsetY = core.minY - tileRect.minY
+                    let keep = CGRect(
+                        x: offsetX * modelScaleX,
+                        y: offsetY * modelScaleY,
+                        width: core.width * modelScaleX,
+                        height: core.height * modelScaleY
+                    ).integral
                     guard let useful = output.cropping(to: keep) else { throw ProcessingError.modelOutputInvalid }
-                    let destination = CGRect(x: core.origin.x * scaleX, y: core.origin.y * scaleY, width: core.width * scaleX, height: core.height * scaleY)
-                    canvas.draw(useful, in: destination)
+
+                    // Computing both edges independently makes neighboring destinations meet exactly.
+                    let left = (core.minX * scaleX).rounded()
+                    let right = (core.maxX * scaleX).rounded()
+                    let top = (core.minY * scaleY).rounded()
+                    let bottom = (core.maxY * scaleY).rounded()
+                    canvas.draw(useful, in: CGRect(x: left, y: top, width: right - left, height: bottom - top))
                 }
+
                 completed += 1
                 if completed == 1 || completed % 4 == 0 || completed == total {
-                    progress(Double(completed) / Double(total) * 0.92)
+                    progress(Double(completed) / Double(max(1, total)) * 0.92)
                 }
             }
         }
@@ -81,22 +131,9 @@ final class SuperResolutionEngine {
         return image
     }
 
-    func fallbackProcess(_ source: CGImage, resolution: OutputResolution, tuning: CaptureTuning) throws -> CGImage {
-        let target = try targetDimensions(source: source, pixelCount: resolution.pixelCount)
-        var image = CIImage(cgImage: source)
-        let scaleX = CGFloat(target.width) / CGFloat(source.width)
-        let scaleY = CGFloat(target.height) / CGFloat(source.height)
-        image = image.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: scaleX, kCIInputAspectRatioKey: scaleY / scaleX])
-        image = image.applyingFilter("CIUnsharpMask", parameters: [kCIInputRadiusKey: 1.4, kCIInputIntensityKey: min(0.8, tuning.sharpening)])
-        let rect = CGRect(x: 0, y: 0, width: target.width, height: target.height)
-        guard let result = context.createCGImage(image, from: rect, format: .RGBA8, colorSpace: colorSpace) else { throw ProcessingError.encodingFailed }
-        return result
-    }
-
     private func loadModel(_ definition: SuperResolutionModelDefinition) throws -> MLModel {
         if let cached = cachedModels[definition.id] { return cached }
         cachedModels.removeAll()
-        autoreleasepool {}
         guard let url = Bundle.main.url(forResource: definition.id, withExtension: "mlmodelc") else {
             throw ProcessingError.modelUnavailable(definition.displayName)
         }
@@ -111,7 +148,8 @@ final class SuperResolutionEngine {
     private func makeInputBuffer(tile: CGImage, tuning: CaptureTuning) throws -> CVPixelBuffer {
         let buffer = try pixelBuffer(width: tileSize, height: tileSize)
         var image = CIImage(cgImage: tile)
-        let black = CIImage(color: CIColor(red: 0, green: 0, blue: 0)).cropped(to: CGRect(x: 0, y: 0, width: tileSize, height: tileSize))
+        let canvas = CGRect(x: 0, y: 0, width: tileSize, height: tileSize)
+        let black = CIImage(color: CIColor(red: 0, green: 0, blue: 0)).cropped(to: canvas)
         image = image.composited(over: black)
         if tuning.noiseReduction > 0.05 {
             image = image.applyingFilter("CINoiseReduction", parameters: [
@@ -119,69 +157,112 @@ final class SuperResolutionEngine {
                 "inputSharpness": 0.35 + tuning.sharpening * 0.4
             ])
         }
-        context.render(image, to: buffer, bounds: CGRect(x: 0, y: 0, width: tileSize, height: tileSize), colorSpace: colorSpace)
+        if tuning.sharpening > 0.02 {
+            image = image.applyingFilter("CIUnsharpMask", parameters: [
+                kCIInputRadiusKey: 0.65,
+                kCIInputIntensityKey: min(0.35, tuning.sharpening * 0.35)
+            ])
+        }
+        context.render(image.cropped(to: canvas), to: buffer, bounds: canvas, colorSpace: colorSpace)
         return buffer
     }
 
     private func predict(model: MLModel, input: CVPixelBuffer) throws -> CGImage {
-        guard let inputName = model.modelDescription.inputDescriptionsByName.first(where: { $0.value.type == .image })?.key ?? model.modelDescription.inputDescriptionsByName.first?.key else {
+        guard let inputName = model.modelDescription.inputDescriptionsByName.first(where: { $0.value.type == .image })?.key
+            ?? model.modelDescription.inputDescriptionsByName.first?.key else {
             throw ProcessingError.modelOutputInvalid
         }
         let provider = try MLDictionaryFeatureProvider(dictionary: [inputName: MLFeatureValue(pixelBuffer: input)])
         let prediction = try model.prediction(from: provider)
-        if let feature = prediction.featureNames.lazy.compactMap({ prediction.featureValue(for: $0) }).first(where: { $0.type == .image }), let buffer = feature.imageBufferValue {
-            let ci = CIImage(cvPixelBuffer: buffer)
-            guard let image = context.createCGImage(ci, from: ci.extent, format: .RGBA8, colorSpace: colorSpace) else { throw ProcessingError.modelOutputInvalid }
-            return image
+        let features = prediction.featureNames.lazy.compactMap { prediction.featureValue(for: $0) }
+        if let feature = features.first(where: { $0.type == .image }), let buffer = feature.imageBufferValue {
+            return try cgImage(from: buffer)
         }
-        if let feature = prediction.featureNames.lazy.compactMap({ prediction.featureValue(for: $0) }).first(where: { $0.type == .multiArray }), let array = feature.multiArrayValue {
+        if let feature = features.first(where: { $0.type == .multiArray }), let array = feature.multiArrayValue {
             return try image(from: array)
         }
         throw ProcessingError.modelOutputInvalid
     }
 
+    private func cgImage(from buffer: CVPixelBuffer) throws -> CGImage {
+        let image = CIImage(cvPixelBuffer: buffer)
+        guard let output = context.createCGImage(image, from: image.extent, format: .RGBA8, colorSpace: colorSpace) else {
+            throw ProcessingError.modelOutputInvalid
+        }
+        return output
+    }
+
     private func image(from array: MLMultiArray) throws -> CGImage {
         let shape = array.shape.map(\.intValue)
-        guard shape.count == 4, shape[0] == 1 else { throw ProcessingError.modelOutputInvalid }
-        let channelsFirst = shape[1] == 3 || shape[1] == 4
-        let channels = channelsFirst ? shape[1] : shape[3]
-        let height = channelsFirst ? shape[2] : shape[1]
-        let width = channelsFirst ? shape[3] : shape[2]
-        guard channels >= 3, width > 0, height > 0 else { throw ProcessingError.modelOutputInvalid }
+        let strides = array.strides.map(\.intValue)
+        let width: Int
+        let height: Int
+        let channels: Int
+        let channelsFirst: Bool
+        let channelStride: Int
+        let yStride: Int
+        let xStride: Int
+
+        if shape.count == 4, shape[0] == 1 {
+            channelsFirst = shape[1] == 3 || shape[1] == 4
+            channels = channelsFirst ? shape[1] : shape[3]
+            height = channelsFirst ? shape[2] : shape[1]
+            width = channelsFirst ? shape[3] : shape[2]
+            channelStride = channelsFirst ? strides[1] : strides[3]
+            yStride = strides[channelsFirst ? 2 : 1]
+            xStride = strides[channelsFirst ? 3 : 2]
+        } else if shape.count == 3 {
+            channelsFirst = shape[0] == 3 || shape[0] == 4
+            channels = channelsFirst ? shape[0] : shape[2]
+            height = channelsFirst ? shape[1] : shape[0]
+            width = channelsFirst ? shape[2] : shape[1]
+            channelStride = strides[channelsFirst ? 0 : 2]
+            yStride = strides[channelsFirst ? 1 : 0]
+            xStride = strides[channelsFirst ? 2 : 1]
+        } else {
+            throw ProcessingError.modelOutputInvalid
+        }
+        guard channels >= 3, width > 0, height > 0, width <= 4096, height <= 4096 else {
+            throw ProcessingError.modelOutputInvalid
+        }
+
         let buffer = try pixelBuffer(width: width, height: height)
         CVPixelBufferLockBaseAddress(buffer, [])
         defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
-        guard let base = CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to: UInt8.self) else { throw ProcessingError.modelOutputInvalid }
+        guard let base = CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to: UInt8.self) else {
+            throw ProcessingError.modelOutputInvalid
+        }
         let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
         let pointer = array.dataPointer
-        let strides = array.strides.map(\.intValue)
 
         func value(_ channel: Int, _ y: Int, _ x: Int) -> Float {
-            let offset: Int
-            if channelsFirst {
-                offset = channel * strides[1] + y * strides[2] + x * strides[3]
-            } else {
-                offset = y * strides[1] + x * strides[2] + channel * strides[3]
-            }
+            let offset = channel * channelStride + y * yStride + x * xStride
             switch array.dataType {
-            case .float32: return pointer.advanced(by: offset * 4).assumingMemoryBound(to: Float.self).pointee
-            case .float16: return Float(pointer.advanced(by: offset * 2).assumingMemoryBound(to: UInt16.self).pointee.float16Value)
-            case .double: return Float(pointer.advanced(by: offset * 8).assumingMemoryBound(to: Double.self).pointee)
-            default: return 0
+            case .float32:
+                return pointer.advanced(by: offset * 4).assumingMemoryBound(to: Float.self).pointee
+            case .float16:
+                let bits = pointer.advanced(by: offset * 2).assumingMemoryBound(to: UInt16.self).pointee
+                return Float(Float16(bitPattern: bits))
+            case .double:
+                return Float(pointer.advanced(by: offset * 8).assumingMemoryBound(to: Double.self).pointee)
+            default:
+                return 0
             }
         }
+
         for y in 0..<height {
             for x in 0..<width {
-                let r = UInt8(max(0, min(255, value(0, y, x) * 255)))
-                let g = UInt8(max(0, min(255, value(1, y, x) * 255)))
-                let b = UInt8(max(0, min(255, value(2, y, x) * 255)))
-                let p = base + y * bytesPerRow + x * 4
-                p[0] = b; p[1] = g; p[2] = r; p[3] = 255
+                let r = UInt8(clamping: Int((max(0, min(1, value(0, y, x))) * 255).rounded()))
+                let g = UInt8(clamping: Int((max(0, min(1, value(1, y, x))) * 255).rounded()))
+                let b = UInt8(clamping: Int((max(0, min(1, value(2, y, x))) * 255).rounded()))
+                let pixel = base + y * bytesPerRow + x * 4
+                pixel[0] = b
+                pixel[1] = g
+                pixel[2] = r
+                pixel[3] = 255
             }
         }
-        let ci = CIImage(cvPixelBuffer: buffer)
-        guard let image = context.createCGImage(ci, from: ci.extent, format: .RGBA8, colorSpace: colorSpace) else { throw ProcessingError.modelOutputInvalid }
-        return image
+        return try cgImage(from: buffer)
     }
 
     private func pixelBuffer(width: Int, height: Int) throws -> CVPixelBuffer {
@@ -191,13 +272,20 @@ final class SuperResolutionEngine {
             kCVPixelBufferCGBitmapContextCompatibilityKey: true,
             kCVPixelBufferIOSurfacePropertiesKey: [:]
         ]
-        let status = CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, attributes as CFDictionary, &buffer)
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            kCVPixelFormatType_32BGRA,
+            attributes as CFDictionary,
+            &buffer
+        )
         guard status == kCVReturnSuccess, let result = buffer else { throw ProcessingError.insufficientMemory }
         return result
     }
 
     private func targetDimensions(source: CGImage, pixelCount: Int) throws -> (width: Int, height: Int) {
-        let sourcePixels = Double(source.width * source.height)
+        let sourcePixels = Double(source.width) * Double(source.height)
         let factor = sqrt(Double(pixelCount) / sourcePixels)
         var width = max(2, Int((Double(source.width) * factor).rounded()) & ~1)
         var height = max(2, Int((Double(source.height) * factor).rounded()) & ~1)
@@ -208,24 +296,6 @@ final class SuperResolutionEngine {
         }
         guard width > 0, height > 0 else { throw ProcessingError.invalidImage }
         return (width, height)
-    }
-
-    private func positions(length: Int, step: Int) -> [Int] {
-        guard length > tileSize else { return [0] }
-        var values = Array(stride(from: 0, to: length - tileSize + 1, by: step))
-        if values.last != length - tileSize { values.append(length - tileSize) }
-        return values
-    }
-}
-
-private extension UInt16 {
-    var float16Value: Float {
-        let sign: Float = (self & 0x8000) == 0 ? 1 : -1
-        let exponent = Int((self & 0x7C00) >> 10)
-        let fraction = self & 0x03FF
-        if exponent == 0 { return sign * powf(2, -14) * (Float(fraction) / 1024) }
-        if exponent == 31 { return fraction == 0 ? sign * Float.infinity : Float.nan }
-        return sign * powf(2, Float(exponent - 15)) * (1 + Float(fraction) / 1024)
     }
 }
 

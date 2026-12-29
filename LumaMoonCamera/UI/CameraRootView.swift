@@ -179,7 +179,7 @@ struct CameraRootView: View {
                 .foregroundStyle(.yellow)
                 .frame(height: 142)
         } else {
-            ZoomRingView(zoom: Binding(get: { camera.displayZoom }, set: { camera.setZoom($0) }), onChanged: { camera.setZoom($0) })
+            ZoomRingView(zoom: Binding(get: { camera.displayZoom }, set: { camera.setZoom($0) }))
         }
     }
 

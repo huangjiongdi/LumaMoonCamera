@@ -8,16 +8,21 @@ enum PhotoLibrarySaver {
             let url = try saveInsideApplication(data: data)
             return "相册权限未开启，照片已保存到应用文档：\(url.lastPathComponent)"
         }
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            PHPhotoLibrary.shared().performChanges {
-                let request = PHAssetCreationRequest.forAsset()
-                request.addResource(with: .photo, data: data, options: nil)
-            } completionHandler: { success, error in
-                if success { continuation.resume() }
-                else { continuation.resume(throwing: error ?? ProcessingError.encodingFailed) }
+        do {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                PHPhotoLibrary.shared().performChanges {
+                    let request = PHAssetCreationRequest.forAsset()
+                    request.addResource(with: .photo, data: data, options: nil)
+                } completionHandler: { success, error in
+                    if success { continuation.resume() }
+                    else { continuation.resume(throwing: error ?? ProcessingError.encodingFailed) }
+                }
             }
+            return nil
+        } catch {
+            let url = try saveInsideApplication(data: data)
+            return "相册写入失败，照片已安全保存到应用文档：\(url.lastPathComponent)"
         }
-        return nil
     }
 
     private static func requestAccess() async -> PHAuthorizationStatus {
