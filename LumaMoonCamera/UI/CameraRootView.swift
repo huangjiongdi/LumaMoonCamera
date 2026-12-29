@@ -180,7 +180,7 @@ struct CameraRootView: View {
                     .frame(height: 3)
             }
         }
-        .frame(height: 28)
+        .frame(minHeight: 28)
     }
 
     @ViewBuilder
@@ -226,7 +226,7 @@ struct CameraRootView: View {
             Button { showSettings = true } label: {
                 VStack(spacing: 3) {
                     Image(systemName: "brain.head.profile")
-                    Text(camera.selectedModel.displayName)
+                    Text(camera.mode == .moon ? SuperResolutionModelDefinition.moonModel.displayName : camera.selectedModel.displayName)
                         .font(.system(size: 8))
                         .lineLimit(1)
                 }
