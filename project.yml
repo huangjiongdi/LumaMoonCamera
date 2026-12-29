@@ -29,9 +29,6 @@ targets:
         SUPPORTS_MACCATALYST: NO
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
         ENABLE_BITCODE: NO
-    dependencies:
-      - target: LumaMoonCameraTests
-        embed: false
   LumaMoonCameraTests:
     type: bundle.unit-test
     platform: iOS
