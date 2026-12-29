@@ -109,6 +109,64 @@ final class CameraLogicTests: XCTestCase {
         }
     }
 
+    func testWorkingDimensionsBoundHighPixelModelWork() {
+        let x4 = SuperResolutionEngine.workingDimensions(
+            sourceWidth: 8000, sourceHeight: 6000, targetPixels: 48_000_000, modelScale: 4
+        )
+        XCTAssertEqual(x4.width, 2000)
+        XCTAssertEqual(x4.height, 1500)
+        XCTAssertLessThanOrEqual(x4.width * x4.height, 3_000_000)
+
+        let x2 = SuperResolutionEngine.workingDimensions(
+            sourceWidth: 8000, sourceHeight: 6000, targetPixels: 48_000_000, modelScale: 2
+        )
+        XCTAssertLessThanOrEqual(x2.width * x2.height, 12_000_000)
+
+        let tiny = SuperResolutionEngine.workingDimensions(
+            sourceWidth: 53, sourceHeight: 71, targetPixels: 12_000_000, modelScale: 4
+        )
+        XCTAssertEqual(tiny.width, 53)
+        XCTAssertEqual(tiny.height, 71)
+    }
+
+    func testHalfZoomRestoresNativeOneWithoutPreviewCrop() {
+        let half = CameraZoomMapping.plan(requested: 0.5, virtualMultiplier: 2, maximumNative: 10)
+        XCTAssertEqual(half, CameraZoomPlan(nativeFactor: 1, extraCrop: 1))
+        let high = CameraZoomMapping.plan(requested: 200, virtualMultiplier: 2, maximumNative: 10)
+        XCTAssertEqual(high, CameraZoomPlan(nativeFactor: 10, extraCrop: 40))
+    }
+
+    func testZoomRequestsCoalesceToLatestHalfValue() {
+        var state = ZoomRequestState()
+        XCTAssertTrue(state.enqueue(200))
+        XCTAssertFalse(state.enqueue(150))
+        XCTAssertFalse(state.enqueue(0.5))
+        XCTAssertEqual(state.next(), 200)
+        for value in stride(from: CGFloat(199), through: 0.5, by: -1) {
+            XCTAssertFalse(state.enqueue(value))
+        }
+        XCTAssertEqual(state.next(), 0.5)
+        XCTAssertNil(state.next())
+        XCTAssertFalse(state.isScheduled)
+    }
+
+    func testMoonUsesIndependentNonGenerativeModel() {
+        XCTAssertEqual(SuperResolutionModelDefinition.moonModel.id, "RealESRNet_x4plus")
+        XCTAssertNotEqual(SuperResolutionModelDefinition.moonModel.id, SuperResolutionModelDefinition.default.id)
+    }
+
+    func testPhotoBackupStoreWritesDistinctRecoverableFiles() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let data = Data([0xFF, 0xD8, 0x01, 0x02, 0x03, 0x04])
+        let first = try PhotoBackupStore.save(data: data, directory: directory)
+        let second = try PhotoBackupStore.save(data: data, directory: directory)
+        XCTAssertNotEqual(first, second)
+        XCTAssertEqual(first.pathExtension, "jpg")
+        XCTAssertEqual(try Data(contentsOf: first), data)
+        XCTAssertEqual(try Data(contentsOf: second), data)
+    }
+
     private func assertBandsPreserved(width: Int, height: Int, bandHeight: Int) throws {
         let fixture = try makeBandFixture(width: width, height: height, bandHeight: bandHeight)
         let result = try SuperResolutionEngine().fallbackProcess(fixture, resolution: .mp12, tuning: CaptureTuning())
@@ -186,15 +244,15 @@ final class CameraLogicTests: XCTestCase {
         let blockHeight = CGFloat(fixture.height) / CGFloat(rows)
         for row in 0..<rows {
             for column in 0..<columns {
-                let expected = blockColors[(row * columns + column) % blockColors.count]
                 let sourceX = (CGFloat(column) + 0.5) * blockWidth
                 let sourceY = (CGFloat(row) + 0.5) * blockHeight
+                let expected = try samplePixel(image: fixture, x: Int(sourceX), y: Int(sourceY))
                 let x = min(result.width - 1, Int(sourceX / CGFloat(fixture.width) * CGFloat(result.width)))
                 let y = min(result.height - 1, Int(sourceY / CGFloat(fixture.height) * CGFloat(result.height)))
                 let pixel = try samplePixel(image: result, x: x, y: y)
-                XCTAssertEqual(Double(pixel[0]) / 255, Double(expected.0), accuracy: 0.2, "red at block \(column),\(row)")
-                XCTAssertEqual(Double(pixel[1]) / 255, Double(expected.1), accuracy: 0.2, "green at block \(column),\(row)")
-                XCTAssertEqual(Double(pixel[2]) / 255, Double(expected.2), accuracy: 0.2, "blue at block \(column),\(row)")
+                XCTAssertEqual(Int(pixel[0]), Int(expected[0]), accuracy: 12, "red at block \(column),\(row)")
+                XCTAssertEqual(Int(pixel[1]), Int(expected[1]), accuracy: 12, "green at block \(column),\(row)")
+                XCTAssertEqual(Int(pixel[2]), Int(expected[2]), accuracy: 12, "blue at block \(column),\(row)")
             }
         }
     }
