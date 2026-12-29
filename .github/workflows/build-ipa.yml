@@ -2,6 +2,11 @@ name: Test, Convert Models and Build IPA
 
 on:
   workflow_dispatch:
+    inputs:
+      validation_only:
+        description: 'Run only the fast Swift tests'
+        type: boolean
+        default: false
   push:
     branches: [main]
 
@@ -36,6 +41,7 @@ jobs:
             ONLY_ACTIVE_ARCH=YES | xcbeautify
 
   convert-models:
+    if: ${{ !inputs.validation_only }}
     name: Convert ten independent Core ML models
     runs-on: macos-15
     timeout-minutes: 240
@@ -103,6 +109,7 @@ jobs:
           retention-days: 7
 
   package-ipa:
+    if: ${{ !inputs.validation_only }}
     name: Archive, sign and inspect Ad Hoc IPA
     needs: [swift-test, convert-models]
     runs-on: macos-15
@@ -127,6 +134,17 @@ jobs:
           brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
           brew list xcbeautify >/dev/null 2>&1 || brew install xcbeautify
           xcodegen generate --spec project.yml
+      - name: Run one-tile inference test for all ten models
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project LumaMoonCamera.xcodeproj \
+            -scheme LumaMoonCamera \
+            -configuration Debug \
+            -destination 'platform=iOS Simulator,name=iPhone 16 Pro Max,OS=latest' \
+            -derivedDataPath "$RUNNER_TEMP/ModelTestDerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            ONLY_ACTIVE_ARCH=YES | xcbeautify
       - name: Install signing certificate and profile
         env:
           BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}

@@ -33,4 +33,33 @@ final class CameraLogicTests: XCTestCase {
         XCTAssertLessThan(pixels, 12_200_000)
         XCTAssertEqual(Double(result.width) / Double(result.height), 64.0 / 48.0, accuracy: 0.01)
     }
+
+    func testEveryBundledModelProcessesOneTileWhenAvailable() throws {
+        let available = SuperResolutionModelDefinition.all.filter {
+            Bundle.main.url(forResource: $0.id, withExtension: "mlmodelc") != nil
+        }
+        if available.isEmpty {
+            throw XCTSkip("Core ML resources are supplied only in the model-enabled package test")
+        }
+        XCTAssertEqual(available.count, 10)
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+        let context = CGContext(data: nil, width: 128, height: 128, bitsPerComponent: 8, bytesPerRow: 128 * 4, space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(red: 0.25, green: 0.45, blue: 0.65, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 128, height: 128))
+        let fixture = context.makeImage()!
+
+        for definition in SuperResolutionModelDefinition.all {
+            try autoreleasepool {
+                let result = try SuperResolutionEngine().process(
+                    fixture,
+                    resolution: .mp12,
+                    model: definition,
+                    tuning: CaptureTuning(),
+                    progress: { _ in }
+                )
+                XCTAssertGreaterThan(result.width * result.height, 11_800_000, definition.id)
+                XCTAssertLessThan(result.width * result.height, 12_200_000, definition.id)
+            }
+        }
+    }
 }
