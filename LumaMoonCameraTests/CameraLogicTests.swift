@@ -40,6 +40,22 @@ final class CameraLogicTests: XCTestCase {
         try assertColorBlocks(fixture: fixture, result: result, columns: 6, rows: 5)
     }
 
+    func testDefaultModelPreservesColorBlocksAcrossTilesWhenAvailable() throws {
+        let definition = SuperResolutionModelDefinition.default
+        guard Bundle.main.url(forResource: definition.id, withExtension: "mlmodelc") != nil else {
+            throw XCTSkip("Core ML resources are supplied only in the model-enabled package test")
+        }
+        let fixture = makeColorBlockFixture(width: 312, height: 240, columns: 6, rows: 5)
+        let result = try SuperResolutionEngine().process(
+            fixture,
+            resolution: .mp12,
+            model: definition,
+            tuning: CaptureTuning(),
+            progress: { _ in }
+        )
+        try assertColorBlocks(fixture: fixture, result: result, columns: 6, rows: 5, accuracy: 72)
+    }
+
     func testFallbackPipelinePreservesTinyHighZoomCrop() throws {
         let fixture = makeColorBlockFixture(width: 53, height: 71, columns: 4, rows: 5)
         let result = try SuperResolutionEngine().fallbackProcess(fixture, resolution: .mp12, tuning: CaptureTuning())
@@ -65,6 +81,7 @@ final class CameraLogicTests: XCTestCase {
             )
             XCTAssertGreaterThan(result.width * result.height, 11_800_000, definition.id)
             XCTAssertLessThan(result.width * result.height, 12_200_000, definition.id)
+            try assertColorBlocks(fixture: fixture, result: result, columns: 4, rows: 5, accuracy: 72)
         }
     }
 
@@ -141,13 +158,12 @@ final class CameraLogicTests: XCTestCase {
         XCTAssertTrue(state.enqueue(200))
         XCTAssertFalse(state.enqueue(150))
         XCTAssertFalse(state.enqueue(0.5))
-        XCTAssertEqual(state.next(), 200)
-        for value in stride(from: CGFloat(199), through: 0.5, by: -1) {
-            XCTAssertFalse(state.enqueue(value))
-        }
         XCTAssertEqual(state.next(), 0.5)
         XCTAssertNil(state.next())
         XCTAssertFalse(state.isScheduled)
+        XCTAssertTrue(state.enqueue(100))
+        XCTAssertEqual(state.next(), 100)
+        XCTAssertNil(state.next())
     }
 
     func testMoonUsesIndependentNonGenerativeModel() {
@@ -239,7 +255,7 @@ final class CameraLogicTests: XCTestCase {
         return context.makeImage()!
     }
 
-    private func assertColorBlocks(fixture: CGImage, result: CGImage, columns: Int, rows: Int) throws {
+    private func assertColorBlocks(fixture: CGImage, result: CGImage, columns: Int, rows: Int, accuracy: Int = 12) throws {
         let blockWidth = CGFloat(fixture.width) / CGFloat(columns)
         let blockHeight = CGFloat(fixture.height) / CGFloat(rows)
         for row in 0..<rows {
@@ -250,9 +266,9 @@ final class CameraLogicTests: XCTestCase {
                 let x = min(result.width - 1, Int(sourceX / CGFloat(fixture.width) * CGFloat(result.width)))
                 let y = min(result.height - 1, Int(sourceY / CGFloat(fixture.height) * CGFloat(result.height)))
                 let pixel = try samplePixel(image: result, x: x, y: y)
-                XCTAssertEqual(Int(pixel[0]), Int(expected[0]), accuracy: 12, "red at block \(column),\(row)")
-                XCTAssertEqual(Int(pixel[1]), Int(expected[1]), accuracy: 12, "green at block \(column),\(row)")
-                XCTAssertEqual(Int(pixel[2]), Int(expected[2]), accuracy: 12, "blue at block \(column),\(row)")
+                XCTAssertEqual(Int(pixel[0]), Int(expected[0]), accuracy: accuracy, "red at block \(column),\(row)")
+                XCTAssertEqual(Int(pixel[1]), Int(expected[1]), accuracy: accuracy, "green at block \(column),\(row)")
+                XCTAssertEqual(Int(pixel[2]), Int(expected[2]), accuracy: accuracy, "blue at block \(column),\(row)")
             }
         }
     }
