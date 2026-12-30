@@ -24,7 +24,9 @@ actor PhotoProcessor {
         progress(0.02)
         var decoded = try images.map { data in
             try autoreleasepool {
-                try decode(data, maximumDimension: options.mode == .moon ? 2048 : nil)
+                // 月亮要支持 5×–200× 裁切：工作尺寸放不到 2048，否则 40× 裁切后只剩几十像素。
+                // 3024 是 12MP 长边的七成多，三帧解码约 110 MB，仍在安全区内。
+                try decode(data, maximumDimension: options.mode == .moon ? 3024 : nil)
             }
         }
         var warning: String?
@@ -49,10 +51,15 @@ actor PhotoProcessor {
             // Cropping 12 MP by 60x leaves ~0.3 MP, so every output pixel would be invented and the
             // render reads as mush plus grain. Cap the optical-equivalent crop, pre-denoise, and let
             // the super-resolution stage carry the rest of the magnification.
-            let effectiveCrop = min(options.extraDigitalCrop, 12)
+            // 月亮模式按需求开到 200×（5× 长焦 + 40× 裁切），其余模式仍守 12× 上限。
+            let cropLimit: CGFloat = options.mode == .moon ? 40 : 12
+            let effectiveCrop = min(options.extraDigitalCrop, cropLimit)
             if effectiveCrop < options.extraDigitalCrop {
                 cropNote = String(format: "%.0f× 裁切已按 %.0f× 上限处理（更高倍率由超分放大）",
                                   Double(options.extraDigitalCrop), Double(effectiveCrop))
+            } else if options.mode == .moon, effectiveCrop > 12.1 {
+                cropNote = String(format: "月亮 %.0f× 由 %.0f× 长焦裁切 + 超分重建，超出 12× 的部分属于模型推测",
+                                  Double(options.displayZoom), Double(effectiveCrop))
             }
             source = try centerCrop(source, factor: effectiveCrop)
             source = try denoiseForExtremeCrop(source, amount: min(0.9, 0.35 + effectiveCrop / 24))
