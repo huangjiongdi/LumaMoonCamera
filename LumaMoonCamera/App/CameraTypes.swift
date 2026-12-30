@@ -166,7 +166,10 @@ enum CameraZoomMapping {
         case .moon:
             return CameraZoomPlan(nativeFactor: telephoto, extraCrop: max(1, desired / telephoto))
         case .superPixel:
-            return CameraZoomPlan(nativeFactor: min(maximum, desired), extraCrop: 1)
+            // 高像素模式走 0.5× / 1× / 5× 三颗原生镜头，选哪档就用哪颗，
+            // 只有设备变焦上限压不住目标焦距时才让裁切补上。
+            let native = min(maximum, max(0.5, desired))
+            return CameraZoomPlan(nativeFactor: native, extraCrop: max(1, desired / native))
         case .photo:
             if desired > telephoto {
                 return CameraZoomPlan(nativeFactor: telephoto, extraCrop: desired / telephoto)
