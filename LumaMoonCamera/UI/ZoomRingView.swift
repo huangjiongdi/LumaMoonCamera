@@ -14,8 +14,9 @@ struct ZoomRingView: View {
     var body: some View {
         GeometryReader { geometry in
             let width = min(geometry.size.width, 390)
-            let center = CGPoint(x: geometry.size.width / 2, y: 126)
-            let radius = min(width * 0.43, 156)
+            // 圆心贴着下边缘，200°–340° 的半圆就完整落在可视区域里，弧形每一段都能拖动。
+            let center = CGPoint(x: geometry.size.width / 2, y: geometry.size.height - 10)
+            let radius = min(width * 0.42, geometry.size.height - 22)
             ZStack {
                 Path { path in
                     path.addArc(center: center, radius: radius, startAngle: .degrees(200), endAngle: .degrees(340), clockwise: false)
@@ -80,7 +81,7 @@ struct ZoomRingView: View {
                     }
             )
         }
-        .frame(height: 142)
+        .frame(height: 190)
         .accessibilityLabel("变焦环")
         .accessibilityValue(displayZoom)
         .accessibilityAdjustableAction { direction in
