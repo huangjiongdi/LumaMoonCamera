@@ -198,8 +198,12 @@ final class CameraLogicTests: XCTestCase {
         // 超过长焦后固定长焦、靠裁切补足。
         let high = CameraZoomMapping.plan(requested: 200, mode: .photo, maximumNative: 25)
         XCTAssertEqual(high, CameraZoomPlan(nativeFactor: 10, extraCrop: 40))
+        // 月亮模式现在也是 5× 长焦底座 + 可变裁切，200× 对应 40× 中心裁切。
         let moon = CameraZoomMapping.plan(requested: 200, mode: .moon, maximumNative: 25)
-        XCTAssertEqual(moon, CameraZoomPlan(nativeFactor: 10, extraCrop: 1))
+        XCTAssertEqual(moon, CameraZoomPlan(nativeFactor: 10, extraCrop: 40))
+        let moonNear = CameraZoomMapping.plan(requested: 8, mode: .moon, maximumNative: 25)
+        XCTAssertEqual(moonNear.nativeFactor, 10)
+        XCTAssertEqual(moonNear.extraCrop, 1.6, accuracy: 0.001)
         // 设备上限低于长焦倍率时退到可用上限。
         let capped = CameraZoomMapping.plan(requested: 300, mode: .photo, maximumNative: 8)
         XCTAssertEqual(capped, CameraZoomPlan(nativeFactor: 8, extraCrop: 75))
