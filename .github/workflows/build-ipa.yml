@@ -181,13 +181,13 @@ jobs:
         run: |
           set -euo pipefail
           FILES=(artifacts/LumaMoonCamera-iPhone16ProMax.ipa artifacts/SHA256SUMS.txt artifacts/model-report.json)
-          if gh release view v1.3.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload v1.3.0 "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          if gh release view v1.3.1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload v1.3.1 "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create v1.3.0 "${FILES[@]}" \
+            gh release create v1.3.1 "${FILES[@]}" \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
-              --title 'Luma Moon Camera v1.3.0' \
-              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v1.3.0: the zoom dial is back to press-and-hold (hold the capsule, the semicircle expands, drag anywhere on the arc, release to collapse). The display-vs-device zoom factor is now calibrated at launch from the lens that actually takes over at 1.0x, so 1x is no longer 0.5x and 2x is no longer 1x. Capture format is pinned to the zoom-friendly ~12MP size, so tapping a high stop or going past 10x no longer reconfigures the session - that reconfigure was the freeze. 48/50/64/100/200MP are produced by super-resolution upsampling instead. Super pixel offers 0.5x / 1x / 5x native lenses and no longer blocks on a native-lens check: it shoots first and super-resolves immediately. The moon entry crash (focus lock and format switch on a virtual camera) is fixed. Gallery results are written straight into the system Photos library. Camera access and Photos add-only permission are required.'
+              --title 'Luma Moon Camera v1.3.1' \
+              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v1.3.1: the zoom drag no longer freezes the UI around the 5x telephoto hand-off - the app now ramps across the physical lens switch instead of hard-jumping videoZoomFactor, coalesces drag requests into a 20 ms window, stops republishing every observable field each frame, and the preview layer no longer touches the capture connection during zoom. Native 48MP sampling is wired to the 1x main camera only (the 0.5x ultra-wide sensor is physically 12MP), the camera HUD shows the live sampling master, and captures at 1x use a real 48MP master before super-resolution. Moon mode now zooms 5x-200x on the 5x telephoto with up to 40x centre crop, waits for the zoom ramp to settle before firing the three alignment frames, and uses a 3024 px working size so high moon magnifications are not decoded from a tiny thumbnail. Gallery results are written straight into the system Photos library. Camera access and Photos add-only permission are required.'
           fi
-          gh release view v1.3.0 --repo "$GITHUB_REPOSITORY" --json url,assets
+          gh release view v1.3.1 --repo "$GITHUB_REPOSITORY" --json url,assets
