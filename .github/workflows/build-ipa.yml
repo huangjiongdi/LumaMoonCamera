@@ -181,13 +181,13 @@ jobs:
         run: |
           set -euo pipefail
           FILES=(artifacts/LumaMoonCamera-iPhone16ProMax.ipa artifacts/SHA256SUMS.txt artifacts/model-report.json)
-          if gh release view v1.2.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload v1.2.0 "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          if gh release view v1.3.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload v1.3.0 "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create v1.2.0 "${FILES[@]}" \
+            gh release create v1.3.0 "${FILES[@]}" \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
-              --title 'Luma Moon Camera v1.2.0' \
-              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. Adds 300x digital zoom, per-mode model rotation, an in-app gallery with reflection suppression, second-pass super resolution and macro enhancement, plus launch-time camera and Photos permission prompts. Camera access and Photos add-only permission are required.'
+              --title 'Luma Moon Camera v1.3.0' \
+              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v1.3.0: tap-to-open semicircle zoom dial with drag-on-arc zoom, display-vs-device zoom factor resolved from the runtime constituent order (no more 1x showing 0.5x), photo format falls back to 12MP when zooming past the wide lens so high-zoom taps no longer freeze the preview, super pixel captures 0.5x/1x/5x without blocking on a native lens check, 100MP moved into the main pixel row while super pixel keeps only 200MP, and moon mode no longer locks focus on a virtual camera (the entry crash). Camera access and Photos add-only permission are required.'
           fi
-          gh release view v1.2.0 --repo "$GITHUB_REPOSITORY" --json url,assets
+          gh release view v1.3.0 --repo "$GITHUB_REPOSITORY" --json url,assets
