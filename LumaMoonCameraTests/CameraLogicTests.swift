@@ -16,8 +16,8 @@ final class CameraLogicTests: XCTestCase {
     }
 
     func testResolutionChoices() {
-        XCTAssertEqual(OutputResolution.standard.map(\.rawValue), [12, 24, 48, 50, 64])
-        XCTAssertEqual(OutputResolution.superPixel.map(\.rawValue), [100, 200])
+        XCTAssertEqual(OutputResolution.standard.map(\.rawValue), [12, 24, 48, 50, 64, 100])
+        XCTAssertEqual(OutputResolution.superPixel.map(\.rawValue), [200])
         XCTAssertEqual(OutputResolution.mp200.pixelCount, 200_000_000)
     }
 
@@ -183,15 +183,54 @@ final class CameraLogicTests: XCTestCase {
         XCTAssertEqual(tiny.height, 71)
     }
 
-    func testZoomMappingUsesDirectVirtualNativeFactorsAndFiveTimesCropBase() {
+    func testZoomMappingUsesFocalEquivalentLabelsOverVirtualDeviceFactors() {
+        // 界面显示等效焦距倍率，虚拟三摄的 videoZoomFactor 以超广角为 1.0：
+        // 显示 0.5× → 设备 1.0（超广角原生）；显示 1× → 设备 2.0（广角原生）。
         let half = CameraZoomMapping.plan(requested: 0.5, mode: .photo, maximumNative: 25)
-        XCTAssertEqual(half, CameraZoomPlan(nativeFactor: 0.5, extraCrop: 1))
+        XCTAssertEqual(half, CameraZoomPlan(nativeFactor: 1, extraCrop: 1))
         let one = CameraZoomMapping.plan(requested: 1, mode: .photo, maximumNative: 25)
-        XCTAssertEqual(one, CameraZoomPlan(nativeFactor: 1, extraCrop: 1))
+        XCTAssertEqual(one, CameraZoomPlan(nativeFactor: 2, extraCrop: 1))
+        let two = CameraZoomMapping.plan(requested: 2, mode: .photo, maximumNative: 25)
+        XCTAssertEqual(two, CameraZoomPlan(nativeFactor: 4, extraCrop: 1))
+        // 显示 5× → 设备 10.0，正好是 5× 长焦原生，不做数码裁切。
+        let five = CameraZoomMapping.plan(requested: 5, mode: .photo, maximumNative: 25)
+        XCTAssertEqual(five, CameraZoomPlan(nativeFactor: 10, extraCrop: 1))
+        // 超过长焦后固定长焦、靠裁切补足。
         let high = CameraZoomMapping.plan(requested: 200, mode: .photo, maximumNative: 25)
-        XCTAssertEqual(high, CameraZoomPlan(nativeFactor: 5, extraCrop: 40))
+        XCTAssertEqual(high, CameraZoomPlan(nativeFactor: 10, extraCrop: 40))
         let moon = CameraZoomMapping.plan(requested: 200, mode: .moon, maximumNative: 25)
-        XCTAssertEqual(moon, CameraZoomPlan(nativeFactor: 5, extraCrop: 1))
+        XCTAssertEqual(moon, CameraZoomPlan(nativeFactor: 10, extraCrop: 1))
+        // 设备上限低于长焦倍率时退到可用上限。
+        let capped = CameraZoomMapping.plan(requested: 300, mode: .photo, maximumNative: 8)
+        XCTAssertEqual(capped, CameraZoomPlan(nativeFactor: 8, extraCrop: 75))
+    }
+
+    func testZoomMappingFollowsWideBasedVirtualDevice() {
+        // iPhone 16 Pro 系列的虚拟三摄以广角为 1.0：显示 1× 就是设备 1×，显示 5× 就是设备 5×。
+        XCTAssertEqual(CameraZoomMapping.deviceUnit(ultraWideIsBase: true), 2)
+        XCTAssertEqual(CameraZoomMapping.deviceUnit(ultraWideIsBase: false), 1)
+        let ultraWideIsBase = CameraZoomMapping.deviceUnit(ultraWideIsBase: true)
+        let wideIsBase = CameraZoomMapping.deviceUnit(ultraWideIsBase: false)
+        XCTAssertEqual(CameraZoomMapping.plan(requested: 1, mode: .photo, maximumNative: 25, deviceUnit: wideIsBase),
+                       CameraZoomPlan(nativeFactor: 1, extraCrop: 1))
+        XCTAssertEqual(CameraZoomMapping.plan(requested: 0.5, mode: .photo, maximumNative: 25, deviceUnit: wideIsBase),
+                       CameraZoomPlan(nativeFactor: 0.5, extraCrop: 1))
+        XCTAssertEqual(CameraZoomMapping.plan(requested: 5, mode: .photo, maximumNative: 25, deviceUnit: wideIsBase),
+                       CameraZoomPlan(nativeFactor: 5, extraCrop: 1))
+        // 长焦之后只做软件裁切，光学段不再跟着倍率乱跳。
+        XCTAssertEqual(CameraZoomMapping.plan(requested: 200, mode: .photo, maximumNative: 25, deviceUnit: wideIsBase),
+                       CameraZoomPlan(nativeFactor: 5, extraCrop: 40))
+        // 超级像素三档 0.5 / 1 / 5 各自落在对应的光学镜头。
+        XCTAssertEqual(CameraZoomMapping.plan(requested: 0.5, mode: .superPixel, maximumNative: 25, deviceUnit: wideIsBase),
+                       CameraZoomPlan(nativeFactor: 0.5, extraCrop: 1))
+        XCTAssertEqual(CameraZoomMapping.plan(requested: 1, mode: .superPixel, maximumNative: 25, deviceUnit: wideIsBase),
+                       CameraZoomPlan(nativeFactor: 1, extraCrop: 1))
+        XCTAssertEqual(CameraZoomMapping.plan(requested: 5, mode: .superPixel, maximumNative: 25, deviceUnit: wideIsBase),
+                       CameraZoomPlan(nativeFactor: 5, extraCrop: 1))
+        XCTAssertEqual(CameraZoomMapping.plan(requested: 5, mode: .moon, maximumNative: 25, deviceUnit: ultraWideIsBase),
+                       CameraZoomPlan(nativeFactor: 10, extraCrop: 1))
+        XCTAssertEqual(CameraZoomMapping.plan(requested: 5, mode: .moon, maximumNative: 25, deviceUnit: wideIsBase),
+                       CameraZoomPlan(nativeFactor: 5, extraCrop: 1))
     }
 
     func testSuperPixelSnapsToNativeLensesWithoutSoftwareCrop() {
@@ -199,12 +238,12 @@ final class CameraLogicTests: XCTestCase {
         XCTAssertEqual(CameraZoomMapping.nearestNativeZoom(to: 4.9), 5)
         for requested in [0.5, 1, 5] as [CGFloat] {
             let plan = CameraZoomMapping.plan(requested: requested, mode: .superPixel, maximumNative: 25)
-            XCTAssertEqual(plan.nativeFactor, requested)
+            XCTAssertEqual(plan.nativeFactor, requested * CameraZoomMapping.deviceFactorPerDisplayUnit)
             XCTAssertEqual(plan.extraCrop, 1)
         }
         let rejectedDigital = CameraZoomMapping.plan(requested: 3, mode: .superPixel, maximumNative: 25)
         XCTAssertEqual(rejectedDigital.extraCrop, 1)
-        XCTAssertTrue([0.5, 1, 5].contains(rejectedDigital.nativeFactor))
+        XCTAssertTrue([1, 2, 10].contains(rejectedDigital.nativeFactor))
     }
 
     func testZoomRequestsCoalesceToLatestHalfValue() {
