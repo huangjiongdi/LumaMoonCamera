@@ -36,13 +36,12 @@ final class CameraController: NSObject, ObservableObject {
     private var sessionMode: CaptureMode = .photo
     private var selectedModels: [CaptureMode: SuperResolutionModelDefinition] = [:]
     private var modeZooms: [CaptureMode: CGFloat] = [.photo: 1, .superPixel: 1, .moon: 5]
-    /// 设备坐标系里 1.0 对应 0.5× 还是 1×，运行时由 constituentDevices 的顺序决定。
+    /// 设备坐标系里 1.0 对应 0.5× 还是 1×。constituentDevices 的顺序在不同机型上不一样，
+    /// 所以先给默认值，session 跑起来后再用一次 1.0× 的实拍观察校准，避免 1× 实际用 0.5×。
     private var deviceUnit: CGFloat = 1
-    /// 全尺寸（48MP）与变焦友好（约 12MP）两套采集尺寸：高像素格式通常把数码变焦压到 1×，
-    /// 所以放大到长焦档时必须换回 12MP 格式，否则画面停在本来的焦段上。
-    private var widePhotoDimensions: CMVideoDimensions?
+    private var deviceUnitCalibrated = false
+    /// 采集尺寸固定为约 12MP 的变焦友好档；高像素档位改由超分上采样产出。
     private var zoomPhotoDimensions: CMVideoDimensions?
-    private var appliedPhotoDimensions: CMVideoDimensions?
     private var captureTask: Task<Void, Never>?
     private var groups: [UUID: CaptureGroup] = [:]
     private var photoGroupIDs: [Int64: UUID] = [:]
@@ -95,6 +94,7 @@ final class CameraController: NSObject, ObservableObject {
                 self.configureSession()
                 self.setZoomInternal(1)
                 self.session.startRunning()
+                self.calibrateDeviceUnit()
                 DispatchQueue.main.async {
                     self.isSessionRunning = self.session.isRunning
                     self.statusMessage = self.session.isRunning ? "轻点快门拍摄" : "相机启动失败，请重新进入应用"
@@ -198,7 +198,7 @@ final class CameraController: NSObject, ObservableObject {
             resolution: currentResolution,
             model: selectedModel,
             tuning: tuning,
-            extraDigitalCrop: mode == .superPixel ? 1 : extraDigitalCrop,
+            extraDigitalCrop: extraDigitalCrop,
             displayZoom: mode == .moon ? 5 : displayZoom,
             nativeZoom: nativeZoom
         )
@@ -289,7 +289,8 @@ final class CameraController: NSObject, ObservableObject {
             session.addOutput(photoOutput)
         }
         photoOutput.maxPhotoQualityPrioritization = .quality
-        // 虚拟多摄的基准焦段直接决定“显示倍率 → 设备倍率”的换算，不再写死 2。
+        // 虚拟多摄的基准焦段直接决定“显示倍率 → 设备倍率”的换算。constituentDevices 的顺序
+        // 在不同机型/系统版本上并不一致，先给一个默认值，等 session 跑起来后用一次实拍观察校准。
         deviceUnit = CameraZoomMapping.deviceUnit(ultraWideIsBase: device.constituentDevices.first?.deviceType == .builtInUltraWideCamera)
         if #available(iOS 16.0, *) {
             var seen = Set<Int>()
@@ -301,11 +302,12 @@ final class CameraController: NSObject, ObservableObject {
                 }
             }
             dims.sort { area($0) < area($1) }
-            widePhotoDimensions = dims.last
+            // 只用约 12MP 的“变焦友好”尺寸：48MP 格式会把 videoMaxZoomFactor 压到 1× 左右，
+            // 变焦时反复切换采集尺寸会重配置 session，高倍档位直接卡死甚至被系统杀掉。
+            // 高像素成片改由超分 + 上采样产出，绝不为了像素数去动采集格式。
             zoomPhotoDimensions = dims.min { abs(area($0) - 12_000_000) < abs(area($1) - 12_000_000) }
-            if let largest = widePhotoDimensions {
-                photoOutput.maxPhotoDimensions = largest
-                appliedPhotoDimensions = largest
+            if let target = zoomPhotoDimensions {
+                photoOutput.maxPhotoDimensions = target
             }
         }
         if photoOutput.isAutoDeferredPhotoDeliverySupported {
@@ -327,14 +329,14 @@ final class CameraController: NSObject, ObservableObject {
         let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: codec])
         settings.photoQualityPrioritization = .quality
         if #available(iOS 16.0, *) {
-            let requestedMP = options.mode == .superPixel ? 48 : min(options.resolution.rawValue, 48)
-            let targetPixels = requestedMP * 1_000_000
-            let supported = device.activeFormat.supportedMaxPhotoDimensions
-            if let best = supported.min(by: { abs(area($0) - targetPixels) < abs(area($1) - targetPixels) }) {
-                settings.maxPhotoDimensions = best
+            // 采集一律用约 12MP 的变焦友好尺寸：48MP 采集格式会把 videoMaxZoomFactor 压到 1×，
+            // 拍高像素档位时切格式会让变焦越界并重配置 session（真机上表现为卡死/闪退）。
+            // 48/50/64/100/200MP 全部由超分母版上采样得到，采集侧不再为此改尺寸。
+            if let target = zoomPhotoDimensions {
+                settings.maxPhotoDimensions = target
             }
         } else {
-            settings.isHighResolutionPhotoEnabled = options.resolution.rawValue >= 48 || options.mode == .superPixel
+            settings.isHighResolutionPhotoEnabled = false
         }
         settings.isAutoStillImageStabilizationEnabled = photoOutput.isStillImageStabilizationSupported
         if device.hasFlash, options.mode != .moon {
@@ -358,7 +360,6 @@ final class CameraController: NSObject, ObservableObject {
         case .superPixel: requested = CameraZoomMapping.nearestNativeZoom(to: requestedDisplayZoom)
         case .photo: requested = min(CameraZoomMapping.maximumDisplayZoom, max(0.5, requestedDisplayZoom))
         }
-        applyPhotoDimensions(forDisplayZoom: requested)
         var plan = CameraZoomPlan(nativeFactor: 1, extraCrop: 1)
         do {
             try device.lockForConfiguration()
@@ -392,15 +393,32 @@ final class CameraController: NSObject, ObservableObject {
         }
     }
 
-    /// 高倍时换回变焦友好的采集尺寸。高像素格式通常把数码变焦锁在 1×，
-    /// 于是“显示 2×”仍是 1× 画面，这就是倍率错位的直接原因。
-    private func applyPhotoDimensions(forDisplayZoom zoom: CGFloat) {
-        guard #available(iOS 16.0, *) else { return }
-        let wantsZoomHeadroom = zoom > 2.2
-        guard let target = wantsZoomHeadroom ? (zoomPhotoDimensions ?? widePhotoDimensions) : widePhotoDimensions else { return }
-        if let applied = appliedPhotoDimensions, applied.width == target.width, applied.height == target.height { return }
-        photoOutput.maxPhotoDimensions = target
-        appliedPhotoDimensions = target
+    /// 启动阶段校准一次设备坐标基准：把变焦压到 1.0，看实际接管的是哪颗镜头。
+    /// 1.0 落在超广角上说明设备坐标 1.0 = 0.5×，显示倍率要再乘 2 才能对上焦距。
+    private func calibrateDeviceUnit() {
+        dispatchPrecondition(condition: .onQueue(sessionQueue))
+        guard !deviceUnitCalibrated else { return }
+        deviceUnitCalibrated = true
+        guard let device = videoDeviceInput?.device, device.constituentDevices.count > 1 else { return }
+        // 启动阶段固定从 1× 校准，不跨线程读 @Published 的 displayZoom。
+        let restore: CGFloat = 1
+        do {
+            try device.lockForConfiguration()
+            device.videoZoomFactor = device.maxAvailableVideoZoomFactor >= 1 ? 1 : device.minAvailableVideoZoomFactor
+            device.unlockForConfiguration()
+        } catch {
+            return
+        }
+        sessionQueue.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self, let device = self.videoDeviceInput?.device else { return }
+            let ultraWideIsBase = device.activePrimaryConstituent?.deviceType == .builtInUltraWideCamera
+            let unit: CGFloat = ultraWideIsBase ? 2 : 1
+            if abs(unit - self.deviceUnit) > 0.01 {
+                self.deviceUnit = unit
+            }
+            // 用正确的基准重新落一次变焦，显示倍率与真实焦距从第一张起就对齐。
+            self.setZoomInternal(restore)
+        }
     }
 
     /// 只用于状态栏文案；不再据此拦截拍摄。
@@ -581,14 +599,12 @@ extension CameraController: AVCapturePhotoCaptureDelegate {
 enum CameraError: LocalizedError {
     case deviceUnavailable
     case captureSettingsUnavailable
-    case nativeLensUnavailable
     case emptyPhoto
 
     var errorDescription: String? {
         switch self {
         case .deviceUnavailable: return "相机暂不可用，请稍后重试"
         case .captureSettingsUnavailable: return "当前相机不支持所选拍摄格式"
-        case .nativeLensUnavailable: return "目标原生镜头尚未就位，请保持画面稳定后重试"
         case .emptyPhoto: return "未获得照片数据，请重新拍摄"
         }
     }
