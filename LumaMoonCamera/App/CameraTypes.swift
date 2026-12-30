@@ -39,6 +39,8 @@ enum OutputResolution: Int, CaseIterable, Identifiable {
     case mp12 = 12
     case mp24 = 24
     case mp48 = 48
+    case mp50 = 50
+    case mp64 = 64
     case mp100 = 100
     case mp200 = 200
 
@@ -46,7 +48,7 @@ enum OutputResolution: Int, CaseIterable, Identifiable {
     var title: String { "\(rawValue)MP" }
     var pixelCount: Int { rawValue * 1_000_000 }
 
-    static let standard: [OutputResolution] = [.mp12, .mp24, .mp48]
+    static let standard: [OutputResolution] = [.mp12, .mp24, .mp48, .mp50, .mp64]
     static let superPixel: [OutputResolution] = [.mp100, .mp200]
 }
 
