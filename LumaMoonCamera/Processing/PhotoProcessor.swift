@@ -133,7 +133,7 @@ actor PhotoProcessor {
     }
 
     private func encode(_ image: CGImage, type: UTType, quality: CGFloat, options: ProcessingOptions, usedModel: Bool) -> Data? {
-        autoreleasepool {
+        autoreleasepool { () -> Data? in
             let data = NSMutableData()
             guard let destination = CGImageDestinationCreateWithData(data, type.identifier as CFString, 1, nil) else { return nil }
             let modeName: String
@@ -171,7 +171,7 @@ actor PhotoProcessor {
                 destinationOptions[kCGImageDestinationMetadata as String] = xmp
             }
             CGImageDestinationAddImage(destination, image, destinationOptions as CFDictionary)
-            return CGImageDestinationFinalize(destination) ? data as Data : nil
+            return CGImageDestinationFinalize(destination) ? (data as Data) : nil
         }
     }
 
