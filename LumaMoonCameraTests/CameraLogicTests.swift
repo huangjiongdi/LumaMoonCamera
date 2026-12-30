@@ -221,7 +221,9 @@ final class CameraLogicTests: XCTestCase {
     }
 
     func testFallbackPipelinePreservesExtremeTwoHundredTimesCrop() throws {
-        let fixture = makeColorBlockFixture(width: 24, height: 18, columns: 4, rows: 5)
+        // 24x20 divides evenly into 4x5 blocks (6x4 px each); a non-integral block height made the
+        // sample point land in the neighbouring colour and produced false failures.
+        let fixture = makeColorBlockFixture(width: 24, height: 20, columns: 4, rows: 5)
         let result = try SuperResolutionEngine().fallbackProcess(fixture, resolution: .mp12, tuning: CaptureTuning())
         try assertColorBlocks(fixture: fixture, result: result, columns: 4, rows: 5)
     }
