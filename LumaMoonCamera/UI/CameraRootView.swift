@@ -92,7 +92,8 @@ struct CameraRootView: View {
     }
 
     private var resolutionPicker: some View {
-        HStack(spacing: 8) {
+        // 主界面一行排开 12 / 24 / 48 / 50 / 64 / 100；高像素模式只剩 200MP 一档。
+        HStack(spacing: 5) {
             ForEach(camera.mode == .superPixel ? OutputResolution.superPixel : OutputResolution.standard) { resolution in
                 let selected = camera.mode == .superPixel ? camera.superResolution == resolution : camera.standardResolution == resolution
                 Button {
@@ -101,7 +102,9 @@ struct CameraRootView: View {
                     CameraHaptics.zoomTick()
                 } label: {
                     Text(resolution.title)
-                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.72)
                         .foregroundStyle(selected ? Color.black : Color.white)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 6)
@@ -170,7 +173,19 @@ struct CameraRootView: View {
                     .padding(.top, 14)
                     .allowsHitTesting(false)
             }
-            Text(camera.activeLensDescription + (camera.extraDigitalCrop > 1.001 ? " · 裁切 \(String(format: "%.1f", camera.extraDigitalCrop))×" : ""))
+            if zoomRingExpanded && camera.mode != .moon {
+                // 半圆轮盘浮在预览上沿展开，不参与布局，所以预览不会因为展开而跳动。
+                ZoomRingView(
+                    zoom: Binding(get: { camera.displayZoom }, set: { camera.setZoom($0) }),
+                    stops: camera.mode.zoomStops,
+                    snapToStops: camera.mode == .superPixel,
+                    onDragStateChanged: { _ in }
+                )
+                .frame(height: 190)
+                .frame(maxHeight: .infinity, alignment: .bottom)
+                .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .bottom)))
+            }
+            Text(previewCaption)
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(camera.nativeLensConfirmed ? .white : .yellow)
                 .padding(6)
@@ -213,60 +228,53 @@ struct CameraRootView: View {
     @ViewBuilder
     private var zoomArea: some View {
         if camera.mode == .moon {
-            Label("5× 原生长焦锁定 · 月亮专用处理", systemImage: "moon.stars.fill")
+            Label("5× 长焦 · 月亮专用处理", systemImage: "moon.stars.fill")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.yellow)
                 .frame(height: 62)
-        } else if zoomRingExpanded {
-            ZoomRingView(
-                zoom: Binding(get: { camera.displayZoom }, set: { camera.setZoom($0) }),
-                stops: camera.mode.zoomStops,
-                snapToStops: camera.mode == .superPixel,
-                onDragStateChanged: { active in
-                    if !active {
-                        withAnimation(.easeOut(duration: 0.16)) { zoomRingExpanded = false }
-                    }
-                }
-            )
         } else {
-            VStack(spacing: 5) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(capsuleZoomValues, id: \.self) { value in
-                            Button { camera.setZoom(value) } label: {
-                                Text(zoomLabel(value))
-                                    .font(.system(size: 14, weight: isCurrentZoom(value) ? .bold : .medium, design: .rounded))
-                                    .foregroundStyle(isCurrentZoom(value) ? .black : .white)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 8)
-                                    .background(Capsule().fill(isCurrentZoom(value) ? .yellow : .white.opacity(0.1)))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 8)
-                }
-                Text("长按变焦胶囊展开半圆轮盘")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-            .frame(height: 62)
-            .contentShape(Rectangle())
-            .onLongPressGesture(minimumDuration: 0.35) {
-                CameraHaptics.zoomTick()
-                withAnimation(.easeOut(duration: 0.16)) { zoomRingExpanded = true }
-            }
+            zoomCapsule
         }
     }
 
-    private var capsuleZoomValues: [CGFloat] {
-        let stops = camera.mode.zoomStops
-        if stops.contains(where: { abs(log($0 / camera.displayZoom)) < 0.01 }) { return stops }
-        return (stops + [camera.displayZoom]).sorted()
+    private var zoomCapsule: some View {
+        VStack(spacing: 3) {
+            Button {
+                CameraHaptics.zoomTick()
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                    zoomRingExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: zoomRingExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text(zoomLabel(camera.displayZoom))
+                        .font(.system(size: 16, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                }
+                .foregroundStyle(.black)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .background(Capsule().fill(.yellow))
+            }
+            .buttonStyle(.plain)
+
+            Text(zoomRingExpanded ? "在弧线上滑动变焦，再点一下收起" : "点按展开半圆轮盘，在盘上滑动变焦")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .frame(height: 62)
     }
 
-    private func isCurrentZoom(_ value: CGFloat) -> Bool {
-        abs(log(value / camera.displayZoom)) < 0.01
+    private var previewCaption: String {
+        var text = camera.activeLensDescription
+        if camera.extraDigitalCrop > 1.001 {
+            text += " · 裁切 \(String(format: "%.1f", camera.extraDigitalCrop))×"
+            if camera.extraDigitalCrop > 12.5 {
+                text += "（预览限 12×，余下交给超分）"
+            }
+        }
+        return text
     }
 
     private func zoomLabel(_ value: CGFloat) -> String {
