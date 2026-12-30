@@ -102,7 +102,7 @@ struct SuperResolutionModelDefinition: Identifiable, Hashable {
         .init(id: "Swin2SR_Classical_x4", displayName: "Swin2SR Classical x4", family: "二代经典超分", scale: 4, summary: "细节与压缩修复", supportedModes: photoOnly, isGenerative: false),
         .init(id: "Swin2SR_Realworld_x4", displayName: "Swin2SR Real-world x4", family: "真实世界 Transformer", scale: 4, summary: "真实退化照片复原", supportedModes: photoOnly, isGenerative: false),
         .init(id: "BSRGANx4", displayName: "BSRGAN x4", family: "真实退化生成复原", scale: 4, summary: "模糊和噪点照片的高倍增强", supportedModes: photoOnly, isGenerative: true),
-        .init(id: "IMDN_x4", displayName: "IMDN x4", family: "轻量信息多蒸馏网络", scale: 4, summary: "快速、清晰的边缘重建", supportedModes: photoOnly, isGenerative: false)
+        .init(id: "SwinIR_Lightweight_x4", displayName: "SwinIR Lightweight x4", family: "SwinIR 轻量 4× 网络", scale: 4, summary: "轻量 4× 重建，速度与细节兼顾", supportedModes: photoOnly, isGenerative: false)
     ]
 
     static let all: [SuperResolutionModelDefinition] = baseModels + photoOnlyModels
@@ -232,7 +232,7 @@ enum GalleryCatalog {
         .init(id: "BSRGANx4", name: "BSRGAN x4", detail: 4, speed: 3, isAlgorithmic: false, note: "模糊与噪点修复"),
         .init(id: "SwinIR_Real_x2", name: "SwinIR Real x2", detail: 4, speed: 3, isAlgorithmic: false, note: "FLOAT32 稳定路径"),
         .init(id: "RealESRNet_x4plus", name: "Real-ESRNet", detail: 3, speed: 4, isAlgorithmic: false, note: "保守重建"),
-        .init(id: "IMDN_x4", name: "IMDN x4", detail: 3, speed: 5, isAlgorithmic: false, note: "轻量快速"),
+        .init(id: "SwinIR_Lightweight_x4", name: "SwinIR Lightweight x4", detail: 3, speed: 4, isAlgorithmic: false, note: "轻量 4× 快速"),
         .init(id: "SwiftSRGAN_x2", name: "Swift-SRGAN", detail: 3, speed: 5, isAlgorithmic: false, note: "端侧最快")
     ]
 
@@ -246,7 +246,7 @@ enum GalleryCatalog {
         .init(id: "RealESRGAN_Compact", name: "Real-ESRGAN Compact", detail: 4, speed: 3, isAlgorithmic: false, note: "均衡"),
         .init(id: "SwinIR_Lightweight_x2", name: "SwinIR Lightweight x2", detail: 4, speed: 4, isAlgorithmic: false, note: "规则纹理与绒毛"),
         .init(id: "RFDN_AIM", name: "RFDN", detail: 3, speed: 4, isAlgorithmic: false, note: "轻量细节重建"),
-        .init(id: "IMDN_x4", name: "IMDN x4", detail: 3, speed: 5, isAlgorithmic: false, note: "快速预览"),
+        .init(id: "SwinIR_Lightweight_x4", name: "SwinIR Lightweight x4", detail: 3, speed: 4, isAlgorithmic: false, note: "快速预览"),
         .init(id: "SwiftSRGAN_x2", name: "Swift-SRGAN", detail: 3, speed: 5, isAlgorithmic: false, note: "最快")
     ]
 
