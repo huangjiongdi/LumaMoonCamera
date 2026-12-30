@@ -373,7 +373,7 @@ final class CameraController: NSObject, ObservableObject {
 
     private func applyLensPolicyLocked(device: AVCaptureDevice, nativeFactor: CGFloat) throws {
         let isVirtual = device.deviceType == .builtInTripleCamera || device.deviceType == .builtInDualWideCamera
-        guard isVirtual, device.isPrimaryConstituentDeviceSwitchingBehaviorSupported else {
+        guard isVirtual, device.constituentDevices.count > 1 else {
             lockedLensType = nil
             return
         }
