@@ -2,8 +2,14 @@ import SwiftUI
 
 struct ZoomRingView: View {
     @Binding var zoom: CGFloat
-    private let stops: [CGFloat] = [0.5, 1, 2, 5, 10, 30, 50, 100, 150, 200]
+    let stops: [CGFloat]
+    var snapToStops = false
+    var onDragStateChanged: (Bool) -> Void = { _ in }
     @State private var lastTick: Int?
+    @State private var isDragging = false
+
+    private var minimumZoom: CGFloat { stops.first ?? 0.5 }
+    private var maximumZoom: CGFloat { stops.last ?? 200 }
 
     var body: some View {
         GeometryReader { geometry in
@@ -29,7 +35,7 @@ struct ZoomRingView: View {
                         .frame(width: 32, height: 22)
                         .background(Circle().fill(Color.black.opacity(isCurrent(stop) ? 0.65 : 0.18)))
                         .position(point)
-                        .onTapGesture { update(stop, snap: true) }
+                        .onTapGesture { update(stop) }
                 }
 
                 let thumb = point(for: zoom, center: center, radius: radius)
@@ -44,7 +50,7 @@ struct ZoomRingView: View {
                     Text(displayZoom)
                         .font(.system(size: 26, weight: .semibold, design: .rounded))
                         .monospacedDigit()
-                    Text("非线性变焦")
+                    Text(snapToStops ? "原生光学档位" : "非线性变焦")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -55,16 +61,22 @@ struct ZoomRingView: View {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
+                        if !isDragging {
+                            isDragging = true
+                            onDragStateChanged(true)
+                        }
                         let angle = angle(at: value.location, center: center)
                         let fraction = min(1, max(0, (angle - 200) / 140))
-                        let value = 0.5 * pow(400, fraction)
-                        update(value, snap: false)
+                        let value = minimumZoom * pow(maximumZoom / minimumZoom, fraction)
+                        update(value)
                     }
                     .onEnded { _ in
-                        if let nearest = stops.min(by: { abs(log($0 / zoom)) < abs(log($1 / zoom)) }), abs(log(nearest / zoom)) < 0.07 {
-                            update(nearest, snap: true)
+                        if let nearest = nearestStop(to: zoom), snapToStops || abs(log(nearest / zoom)) < 0.07 {
+                            update(nearest)
                         }
                         lastTick = nil
+                        isDragging = false
+                        onDragStateChanged(false)
                     }
             )
         }
@@ -74,8 +86,8 @@ struct ZoomRingView: View {
         .accessibilityAdjustableAction { direction in
             guard let index = stops.firstIndex(where: { $0 >= zoom - 0.001 }) else { return }
             switch direction {
-            case .increment: update(stops[min(stops.count - 1, index + 1)], snap: true)
-            case .decrement: update(stops[max(0, index - 1)], snap: true)
+            case .increment: update(stops[min(stops.count - 1, index + 1)])
+            case .decrement: update(stops[max(0, index - 1)])
             @unknown default: break
             }
         }
@@ -90,13 +102,17 @@ struct ZoomRingView: View {
         value < 1 ? String(format: "%.1f", value) : String(format: "%.0f", value)
     }
 
+    private func nearestStop(to value: CGFloat) -> CGFloat? {
+        stops.min { abs(log($0 / value)) < abs(log($1 / value)) }
+    }
+
     private func isCurrent(_ stop: CGFloat) -> Bool {
         abs(log(stop / zoom)) < 0.08
     }
 
     private func angle(for value: CGFloat) -> Double {
-        let clamped = min(200, max(0.5, value))
-        return 200 + Double(log(clamped / 0.5) / log(400)) * 140
+        let clamped = min(maximumZoom, max(minimumZoom, value))
+        return 200 + Double(log(clamped / minimumZoom) / log(maximumZoom / minimumZoom)) * 140
     }
 
     private func point(for value: CGFloat, center: CGPoint, radius: CGFloat) -> CGPoint {
@@ -111,10 +127,11 @@ struct ZoomRingView: View {
         return min(340, max(200, degrees))
     }
 
-    private func update(_ value: CGFloat, snap: Bool) {
-        let clamped = min(200, max(0.5, value))
-        zoom = clamped
-        if let nearest = stops.enumerated().min(by: { abs(log($0.element / clamped)) < abs(log($1.element / clamped)) }), abs(log(nearest.element / clamped)) < 0.07, nearest.offset != lastTick {
+    private func update(_ value: CGFloat) {
+        let clamped = min(maximumZoom, max(minimumZoom, value))
+        let target = snapToStops ? (nearestStop(to: clamped) ?? clamped) : clamped
+        zoom = target
+        if let nearest = stops.enumerated().min(by: { abs(log($0.element / target)) < abs(log($1.element / target)) }), abs(log(nearest.element / target)) < 0.07, nearest.offset != lastTick {
             CameraHaptics.zoomTick()
             lastTick = nearest.offset
         }
