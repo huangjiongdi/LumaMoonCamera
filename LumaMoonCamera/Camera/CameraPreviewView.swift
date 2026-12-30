@@ -41,8 +41,9 @@ struct CameraPreviewView: UIViewRepresentable {
                 connection.videoRotationAngle = 90
             }
             // 先用系统提供的硬件裁切放大（不重采样、几乎零开销）。
-            if connection.isVideoScaleAndCropFactorSupported {
-                let maxScale = max(1, min(connection.videoMaxScaleAndCropFactor, requested))
+            // videoMaxScaleAndCropFactor > 1 就代表该连接支持裁切放大，没有单独的 supported 布尔值。
+            let maxScale = max(1, min(connection.videoMaxScaleAndCropFactor, requested))
+            if maxScale > 1.0001 {
                 let applied = min(requested, maxScale)
                 if abs(connection.videoScaleAndCropFactor - applied) > 0.01 {
                     connection.videoScaleAndCropFactor = applied
