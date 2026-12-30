@@ -14,6 +14,25 @@ enum CaptureMode: Int, CaseIterable, Identifiable {
         case .superPixel: return "超级像素"
         }
     }
+
+    var zoomStops: [CGFloat] {
+        switch self {
+        case .moon: return [5]
+        case .superPixel: return [0.5, 1, 5]
+        case .photo: return [0.5, 1, 2, 5, 10, 30, 50, 100, 150, 200, 250, 300]
+        }
+    }
+
+    var models: [SuperResolutionModelDefinition] {
+        SuperResolutionModelDefinition.all.filter { $0.supportedModes.contains(self) }
+    }
+
+    var defaultModel: SuperResolutionModelDefinition {
+        switch self {
+        case .moon: return .moonModel
+        case .photo, .superPixel: return .default
+        }
+    }
 }
 
 enum OutputResolution: Int, CaseIterable, Identifiable {
@@ -52,22 +71,41 @@ struct SuperResolutionModelDefinition: Identifiable, Hashable {
     let family: String
     let scale: Int
     let summary: String
+    let supportedModes: [CaptureMode]
+    let isGenerative: Bool
 
-    static let all: [SuperResolutionModelDefinition] = [
-        .init(id: "RFDN_AIM", displayName: "RFDN", family: "轻量残差蒸馏", scale: 4, summary: "轻量高倍率细节重建"),
-        .init(id: "BSRNet_x4", displayName: "BSRNet", family: "真实退化非生成复原", scale: 4, summary: "减少生成纹理，偏向保真"),
-        .init(id: "RealESRGAN_Compact", displayName: "Real-ESRGAN Compact", family: "真实场景复原", scale: 4, summary: "默认真实照片增强"),
-        .init(id: "RealESRGAN_x4plus", displayName: "Real-ESRGAN RRDB", family: "生成式真实超分", scale: 4, summary: "纹理较强，耗时较长"),
-        .init(id: "RealESRNet_x4plus", displayName: "Real-ESRNet", family: "非生成式真实超分", scale: 4, summary: "较少虚构纹理"),
-        .init(id: "SwinIR_Lightweight_x2", displayName: "SwinIR Lightweight", family: "轻量 Transformer", scale: 2, summary: "规则纹理与文字"),
-        .init(id: "SwinIR_Real_x2", displayName: "SwinIR Real", family: "真实场景 Transformer", scale: 2, summary: "高倍率自然细节"),
-        .init(id: "Swin2SR_Lightweight_x2", displayName: "Swin2SR", family: "二代 Swin Transformer", scale: 2, summary: "压缩伪影与细节修复"),
-        .init(id: "BSRGANx2", displayName: "BSRGAN", family: "真实退化复原", scale: 2, summary: "真实噪点与模糊照片"),
-        .init(id: "SwiftSRGAN_x2", displayName: "Swift-SRGAN", family: "轻量生成式超分", scale: 2, summary: "端侧快速细节增强")
+    private static let sharedModes: [CaptureMode] = [.photo, .superPixel, .moon]
+    private static let photoOnly: [CaptureMode] = [.photo]
+
+    private static let baseModels: [SuperResolutionModelDefinition] = [
+        .init(id: "RFDN_AIM", displayName: "RFDN", family: "轻量残差蒸馏", scale: 4, summary: "轻量高倍率细节重建", supportedModes: sharedModes, isGenerative: false),
+        .init(id: "BSRNet_x4", displayName: "BSRNet", family: "真实退化非生成复原", scale: 4, summary: "减少生成纹理，偏向保真", supportedModes: sharedModes, isGenerative: false),
+        .init(id: "RealESRGAN_Compact", displayName: "Real-ESRGAN Compact", family: "真实场景复原", scale: 4, summary: "默认真实照片增强", supportedModes: sharedModes, isGenerative: true),
+        .init(id: "RealESRGAN_x4plus", displayName: "Real-ESRGAN RRDB", family: "生成式真实超分", scale: 4, summary: "纹理较强，耗时较长", supportedModes: sharedModes, isGenerative: true),
+        .init(id: "RealESRNet_x4plus", displayName: "Real-ESRNet", family: "非生成式真实超分", scale: 4, summary: "保守重建，较少虚构纹理", supportedModes: sharedModes, isGenerative: false),
+        .init(id: "SwinIR_Lightweight_x2", displayName: "SwinIR Lightweight", family: "轻量 Transformer", scale: 2, summary: "规则纹理与文字", supportedModes: sharedModes, isGenerative: false),
+        .init(id: "SwinIR_Real_x2", displayName: "SwinIR Real", family: "真实场景 Transformer", scale: 2, summary: "FLOAT32 稳定路径，自然细节", supportedModes: sharedModes, isGenerative: true),
+        .init(id: "Swin2SR_Lightweight_x2", displayName: "Swin2SR", family: "二代 Swin Transformer", scale: 2, summary: "压缩伪影与细节修复", supportedModes: sharedModes, isGenerative: false),
+        .init(id: "BSRGANx2", displayName: "BSRGAN", family: "真实退化复原", scale: 2, summary: "真实噪点与模糊照片", supportedModes: sharedModes, isGenerative: true),
+        .init(id: "SwiftSRGAN_x2", displayName: "Swift-SRGAN", family: "轻量生成式超分", scale: 2, summary: "端侧快速细节增强", supportedModes: sharedModes, isGenerative: true)
     ]
 
-    static let `default` = all[2]
-    static let moonModel = all[4]
+    private static let photoOnlyModels: [SuperResolutionModelDefinition] = [
+        .init(id: "RealESRGAN_x2plus", displayName: "Real-ESRGAN x2 RRDB", family: "生成式真实超分", scale: 2, summary: "较低原生倍率，偏向自然纹理", supportedModes: photoOnly, isGenerative: true),
+        .init(id: "RealESRGAN_Anime6B_x4", displayName: "Real-ESRGAN Anime 6B", family: "动漫与线条超分", scale: 4, summary: "插画、屏幕和清晰线条", supportedModes: photoOnly, isGenerative: true),
+        .init(id: "RealESRGeneral_WDN_x4", displayName: "Real-ESR General WDN", family: "真实场景保守复原", scale: 4, summary: "削弱生成纹理的日常版本", supportedModes: photoOnly, isGenerative: true),
+        .init(id: "SwinIR_Real_x4_GAN", displayName: "SwinIR Real x4 GAN", family: "真实场景 Transformer", scale: 4, summary: "高倍自然纹理重建", supportedModes: photoOnly, isGenerative: true),
+        .init(id: "SwinIR_Real_x4_PSNR", displayName: "SwinIR Real x4 PSNR", family: "保真 Transformer", scale: 4, summary: "偏向可辨认度和保真", supportedModes: photoOnly, isGenerative: false),
+        .init(id: "SwinIR_Classical_x4", displayName: "SwinIR Classical x4", family: "经典超分 Transformer", scale: 4, summary: "干净图像和规则边缘", supportedModes: photoOnly, isGenerative: false),
+        .init(id: "Swin2SR_Classical_x4", displayName: "Swin2SR Classical x4", family: "二代经典超分", scale: 4, summary: "细节与压缩修复", supportedModes: photoOnly, isGenerative: false),
+        .init(id: "Swin2SR_Realworld_x4", displayName: "Swin2SR Real-world x4", family: "真实世界 Transformer", scale: 4, summary: "真实退化照片复原", supportedModes: photoOnly, isGenerative: false),
+        .init(id: "BSRGANx4", displayName: "BSRGAN x4", family: "真实退化生成复原", scale: 4, summary: "模糊和噪点照片的高倍增强", supportedModes: photoOnly, isGenerative: true),
+        .init(id: "IMDN_x4", displayName: "IMDN x4", family: "轻量信息多蒸馏网络", scale: 4, summary: "快速、清晰的边缘重建", supportedModes: photoOnly, isGenerative: false)
+    ]
+
+    static let all: [SuperResolutionModelDefinition] = baseModels + photoOnlyModels
+    static let `default` = baseModels[2]
+    static let moonModel = baseModels[3]
 }
 
 struct CaptureTuning: Equatable {
@@ -90,10 +128,30 @@ struct CameraZoomPlan: Equatable {
 }
 
 enum CameraZoomMapping {
-    static func plan(requested: CGFloat, virtualMultiplier: CGFloat, maximumNative: CGFloat) -> CameraZoomPlan {
-        let multiplier = max(0.5, virtualMultiplier)
-        let native = min(maximumNative, max(0.5, requested * multiplier))
-        return CameraZoomPlan(nativeFactor: native, extraCrop: max(1, requested * multiplier / maximumNative))
+    static let maximumDisplayZoom: CGFloat = 300
+
+    static func nearestNativeZoom(to requested: CGFloat) -> CGFloat {
+        let stops = CaptureMode.superPixel.zoomStops
+        return stops.min { abs(log($0 / requested)) < abs(log($1 / requested)) } ?? 1
+    }
+
+    static func plan(requested: CGFloat, mode: CaptureMode, maximumNative: CGFloat) -> CameraZoomPlan {
+        let requested = min(maximumDisplayZoom, max(0.5, requested))
+        let maximum = max(0.5, maximumNative)
+        let telephoto = min(5, maximum)
+        switch mode {
+        case .moon:
+            return CameraZoomPlan(nativeFactor: telephoto, extraCrop: 1)
+        case .superPixel:
+            let native = min(maximum, nearestNativeZoom(to: requested))
+            return CameraZoomPlan(nativeFactor: native, extraCrop: 1)
+        case .photo:
+            if requested > 5 {
+                return CameraZoomPlan(nativeFactor: telephoto, extraCrop: requested / telephoto)
+            }
+            let native = min(maximum, requested)
+            return CameraZoomPlan(nativeFactor: native, extraCrop: requested > maximum ? requested / maximum : 1)
+        }
     }
 }
 
@@ -129,4 +187,90 @@ struct ProcessingOptions {
     let model: SuperResolutionModelDefinition
     let tuning: CaptureTuning
     let extraDigitalCrop: CGFloat
+    let displayZoom: CGFloat
+    let nativeZoom: CGFloat
+    var frameCount: Int = 1
+    var sourceMetadata: [String: Any] = [:]
+}
+
+enum GalleryEnhancement: String, CaseIterable, Identifiable {
+    case reflection = "消除反光"
+    case resuper = "AI 二次超清"
+    case macro = "微距增强"
+
+    var id: String { rawValue }
+    var symbol: String {
+        switch self {
+        case .reflection: return "circle.lefthalf.filled"
+        case .resuper: return "wand.and.stars"
+        case .macro: return "camera.macro"
+        }
+    }
+}
+
+/// Gallery options are ordered by detail first, then speed, so the picker shows the most
+/// detailed choice on top. `algorithmic` options do not load a neural network.
+struct GalleryOption: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let detail: Int
+    let speed: Int
+    let isAlgorithmic: Bool
+    let note: String
+}
+
+enum GalleryCatalog {
+    /// Ten real Core ML models shared with the capture pipeline, ordered by detail.
+    static let resuper: [GalleryOption] = [
+        .init(id: "SwinIR_Real_x4_GAN", name: "SwinIR Real x4 GAN", detail: 5, speed: 2, isAlgorithmic: false, note: "Transformer 纹理重建，细节最强，耗时最长"),
+        .init(id: "RealESRGAN_x4plus", name: "Real-ESRGAN RRDB", detail: 5, speed: 2, isAlgorithmic: false, note: "生成式细节强，可能产生推测纹理"),
+        .init(id: "SwinIR_Real_x4_PSNR", name: "SwinIR Real x4 PSNR", detail: 5, speed: 2, isAlgorithmic: false, note: "保真优先，少虚构"),
+        .init(id: "Swin2SR_Realworld_x4", name: "Swin2SR Real-world x4", detail: 4, speed: 3, isAlgorithmic: false, note: "真实退化场景稳定"),
+        .init(id: "RealESRGAN_Compact", name: "Real-ESRGAN Compact", detail: 4, speed: 3, isAlgorithmic: false, note: "均衡默认"),
+        .init(id: "BSRGANx4", name: "BSRGAN x4", detail: 4, speed: 3, isAlgorithmic: false, note: "模糊与噪点修复"),
+        .init(id: "SwinIR_Real_x2", name: "SwinIR Real x2", detail: 4, speed: 3, isAlgorithmic: false, note: "FLOAT32 稳定路径"),
+        .init(id: "RealESRNet_x4plus", name: "Real-ESRNet", detail: 3, speed: 4, isAlgorithmic: false, note: "保守重建"),
+        .init(id: "IMDN_x4", name: "IMDN x4", detail: 3, speed: 5, isAlgorithmic: false, note: "轻量快速"),
+        .init(id: "SwiftSRGAN_x2", name: "Swift-SRGAN", detail: 3, speed: 5, isAlgorithmic: false, note: "端侧最快")
+    ]
+
+    /// Macro relies on the same real weights, biased toward edge and small-detail recovery.
+    static let macro: [GalleryOption] = [
+        .init(id: "SwinIR_Real_x4_GAN", name: "SwinIR Real x4 GAN", detail: 5, speed: 2, isAlgorithmic: false, note: "复眼、翅脉等细小高频结构"),
+        .init(id: "SwinIR_Real_x4_PSNR", name: "SwinIR Real x4 PSNR", detail: 5, speed: 2, isAlgorithmic: false, note: "保真纹理，少推测"),
+        .init(id: "RealESRGAN_x4plus", name: "Real-ESRGAN RRDB", detail: 5, speed: 2, isAlgorithmic: false, note: "水滴高光与反射细节"),
+        .init(id: "BSRGANx4", name: "BSRGAN x4", detail: 4, speed: 3, isAlgorithmic: false, note: "近摄景深模糊修复"),
+        .init(id: "Swin2SR_Realworld_x4", name: "Swin2SR Real-world x4", detail: 4, speed: 3, isAlgorithmic: false, note: "真实近摄退化"),
+        .init(id: "RealESRGAN_Compact", name: "Real-ESRGAN Compact", detail: 4, speed: 3, isAlgorithmic: false, note: "均衡"),
+        .init(id: "SwinIR_Lightweight_x2", name: "SwinIR Lightweight x2", detail: 4, speed: 4, isAlgorithmic: false, note: "规则纹理与绒毛"),
+        .init(id: "RFDN_AIM", name: "RFDN", detail: 3, speed: 4, isAlgorithmic: false, note: "轻量细节重建"),
+        .init(id: "IMDN_x4", name: "IMDN x4", detail: 3, speed: 5, isAlgorithmic: false, note: "快速预览"),
+        .init(id: "SwiftSRGAN_x2", name: "Swift-SRGAN", detail: 3, speed: 5, isAlgorithmic: false, note: "最快")
+    ]
+
+    /// Reflection suppression is a physical/algorithmic pass (specular mask + gradient-domain
+    /// inpainting). These are ten strength/preservation presets, not ten trained networks, and
+    /// the UI labels them as such instead of implying a learned model.
+    static let reflection: [GalleryOption] = {
+        let levels: [(String, Int)] = [("极轻", 1), ("很轻", 2), ("轻", 3), ("偏轻", 4), ("标准", 5),
+                                       ("偏强", 6), ("强", 7), ("很强", 8), ("极强", 9), ("极限", 10)]
+        return levels.map { name, value in
+            GalleryOption(
+                id: "reflect-\(value)",
+                name: "反光抑制 · \(name)",
+                detail: value,
+                speed: max(1, 6 - value / 2),
+                isAlgorithmic: true,
+                note: value >= 8 ? "强力抹除，可能削弱玻璃后的真实纹理" : "保留玻璃后真实纹理优先"
+            )
+        }
+    }()
+
+    static func options(for enhancement: GalleryEnhancement) -> [GalleryOption] {
+        switch enhancement {
+        case .reflection: return reflection
+        case .resuper: return resuper
+        case .macro: return macro
+        }
+    }
 }
