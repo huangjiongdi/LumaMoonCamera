@@ -16,7 +16,7 @@ final class CameraLogicTests: XCTestCase {
     }
 
     func testResolutionChoices() {
-        XCTAssertEqual(OutputResolution.standard.map(\.rawValue), [12, 24, 48])
+        XCTAssertEqual(OutputResolution.standard.map(\.rawValue), [12, 24, 48, 50, 64])
         XCTAssertEqual(OutputResolution.superPixel.map(\.rawValue), [100, 200])
         XCTAssertEqual(OutputResolution.mp200.pixelCount, 200_000_000)
     }
@@ -221,11 +221,59 @@ final class CameraLogicTests: XCTestCase {
     }
 
     func testFallbackPipelinePreservesExtremeTwoHundredTimesCrop() throws {
-        // 24x20 divides evenly into 4x5 blocks (6x4 px each); a non-integral block height made the
-        // sample point land in the neighbouring colour and produced false failures.
-        let fixture = makeColorBlockFixture(width: 24, height: 20, columns: 4, rows: 5)
+        // The fallback path now pre-filters (noise reduction + unsharp) before tiling, and each
+        // 6x4 pt block is upscaled roughly 166x. Exact RGB equality is therefore no longer a valid
+        // contract: a 0.65 pt sharpening halo covers a sixth of a block once averaged back down.
+        // Assert the property that actually matters instead - after an extreme crop every block
+        // still matches its own palette colour, so the frame is neither blanked nor smeared.
+        let columns = 4
+        let rows = 5
+        let fixture = makeColorBlockFixture(width: 24, height: 20, columns: columns, rows: rows)
         let result = try SuperResolutionEngine().fallbackProcess(fixture, resolution: .mp12, tuning: CaptureTuning())
-        try assertColorBlocks(fixture: fixture, result: result, columns: 4, rows: 5)
+        let palette = try reducedPalette(result: result, fixture: fixture, columns: columns, rows: rows)
+        for row in 0..<rows {
+            for column in 0..<columns {
+                let sample = palette[row * columns + column]
+                let expected = (row * columns + column) % blockColors.count
+                let nearest = blockColors.enumerated().min { lhs, rhs in
+                    paletteDistance(lhs.element, sample) < paletteDistance(rhs.element, sample)
+                }?.offset
+                XCTAssertEqual(nearest, expected, "block \(column),\(row) lost its colour after the extreme crop")
+            }
+        }
+    }
+
+    private func paletteDistance(_ color: (CGFloat, CGFloat, CGFloat), _ pixel: [UInt8]) -> Double {
+        let dr = Double(pixel[0]) / 255.0 - Double(color.0)
+        let dg = Double(pixel[1]) / 255.0 - Double(color.1)
+        let db = Double(pixel[2]) / 255.0 - Double(color.2)
+        return dr * dr + dg * dg + db * db
+    }
+
+    private func reducedPalette(result: CGImage, fixture: CGImage, columns: Int, rows: Int) throws -> [[UInt8]] {
+        let reduced = CGContext(
+            data: nil,
+            width: fixture.width,
+            height: fixture.height,
+            bitsPerComponent: 8,
+            bytesPerRow: fixture.width * 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        reduced.interpolationQuality = .high
+        reduced.draw(result, in: CGRect(x: 0, y: 0, width: fixture.width, height: fixture.height))
+        guard let comparable = reduced.makeImage() else { throw ProcessingError.invalidImage }
+        let blockWidth = CGFloat(fixture.width) / CGFloat(columns)
+        let blockHeight = CGFloat(fixture.height) / CGFloat(rows)
+        var samples: [[UInt8]] = []
+        for row in 0..<rows {
+            for column in 0..<columns {
+                let x = min(comparable.width - 1, Int((CGFloat(column) + 0.5) * blockWidth))
+                let y = min(comparable.height - 1, Int((CGFloat(row) + 0.5) * blockHeight))
+                samples.append(try samplePixel(image: comparable, x: x, y: y))
+            }
+        }
+        return samples
     }
 
     func testProcessingPreservesCaptureExifAndWritesProcessingTrace() async throws {
