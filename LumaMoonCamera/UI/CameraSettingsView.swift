@@ -7,26 +7,24 @@ struct CameraSettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("超分模型") {
-                    if camera.mode == .moon {
-                        Text("Real-ESRNet · 非生成式真实超分 · 4×")
-                        Text("超级月亮独立固定此模型，减少虚构月面纹理。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Picker("模型", selection: $camera.selectedModel) {
-                            ForEach(SuperResolutionModelDefinition.all) { model in
-                                Text(model.displayName).tag(model)
-                            }
+                Section("超分模型 · \(camera.mode.title) \(camera.mode.models.count) 款") {
+                    Picker("模型", selection: $camera.selectedModel) {
+                        ForEach(camera.mode.models) { model in
+                            Text(model.displayName).tag(model)
                         }
-                        .pickerStyle(.menu)
-                        Text("\(camera.selectedModel.family) · \(camera.selectedModel.scale)× 原生倍率")
-                            .font(.caption)
-                        Text(camera.selectedModel.summary)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
                     }
-                    Text("一次只加载所需模型；大模型处理高像素照片需要更长时间。")
+                    .pickerStyle(.menu)
+                    Text("\(camera.selectedModel.family) · \(camera.selectedModel.scale)× 原生倍率")
+                        .font(.caption)
+                    Text(camera.selectedModel.summary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if camera.mode == .moon {
+                        Text(camera.selectedModel.isGenerative ? "当前为生成式模型：环形山等细节属于模型推测，不是真实月面测量。需要保守结果可选择 Real-ESRNet。" : "当前为保守模型：较少生成纹理，但不会保证显现传感器未记录的细节。")
+                            .font(.caption)
+                            .foregroundStyle(.yellow)
+                    }
+                    Text("三个模式分别记忆模型选择；一次只加载当前模型。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -67,10 +65,16 @@ struct CameraSettingsView: View {
                 }
 
                 Section("真实画质说明") {
-                    Text("0.5×、1×、5× 等光学范围由系统相机切换；2× 与高倍率主要依赖裁切。200× 是数码变焦，超分可改善边缘与可辨认度，但不能恢复传感器没有记录到的真实细节。月亮模式不生成虚假月面。")
+                    Text("0.5×、1×、5× 使用虚拟设备的对应原生镜头；2× 由系统广角裁切/融合。普通拍照超过 5× 后固定长焦基础并做软件裁切，200× 等于 5× 加 40× 裁切，不存在 200× 光学镜头。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    Text("100MP／200MP 固定主摄 1×、最高 48MP 采集；处理期间请保持应用在前台并连接散热良好的环境。")
+                    Text("超级像素仅允许 0.5×／1×／5×，最高 48MP 采集后输出 100MP／200MP；超级月亮锁定 5×，生成式模型会推测环形山纹理，推测内容会在界面和 EXIF 中标记。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Section("EXIF 拍摄信息") {
+                    Text("保留原图的设备、镜头、时间、曝光、ISO、焦距及已有定位信息；更新超分后的像素尺寸与方向，并在 UserComment 写入模式、模型、原生倍率、裁切倍率、输出尺寸和融合帧数。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
