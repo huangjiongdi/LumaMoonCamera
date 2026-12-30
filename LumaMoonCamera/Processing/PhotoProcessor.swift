@@ -45,18 +45,28 @@ actor PhotoProcessor {
         }
         progress(0.12)
 
-        let model = options.mode == .moon ? SuperResolutionModelDefinition.moonModel : options.model
+        let model = options.model
+        var processingTuning = options.tuning
+        if options.mode == .moon {
+            processingTuning.noiseReduction = min(0.75, max(0.3, processingTuning.noiseReduction))
+            processingTuning.sharpening = min(0.85, max(0.55, processingTuning.sharpening))
+        } else if options.extraDigitalCrop > 4 {
+            // Extreme crops need conservative denoising and stronger edge readability, without
+            // claiming that synthesized texture is sensor-recorded detail.
+            processingTuning.noiseReduction = min(0.75, max(0.35, processingTuning.noiseReduction))
+            processingTuning.sharpening = min(0.8, max(0.45, processingTuning.sharpening))
+        }
         let output: CGImage
         var didUseModel = false
         do {
-            output = try engine.process(source, resolution: options.resolution, model: model, tuning: options.tuning, progress: { value in
+            output = try engine.process(source, resolution: options.resolution, model: model, tuning: processingTuning, progress: { value in
                 progress(0.12 + value * 0.78)
             })
             didUseModel = true
         } catch {
             let modelError = error
             do {
-                output = try engine.fallbackProcess(source, resolution: options.resolution, tuning: options.tuning)
+                output = try engine.fallbackProcess(source, resolution: options.resolution, tuning: processingTuning)
                 warning = "\(model.displayName) 模型处理失败：\(modelError.localizedDescription)；已用兼容增强保存照片"
             } catch {
                 output = source
@@ -65,7 +75,7 @@ actor PhotoProcessor {
         }
 
         progress(0.92)
-        let encoded = try encode(output, jpeg: options.tuning.jpegInsteadOfHEIF)
+        let encoded = try encode(output, jpeg: options.tuning.jpegInsteadOfHEIF, options: options, usedModel: didUseModel)
         if encoded.usedJPEGFallback && !options.tuning.jpegInsteadOfHEIF {
             warning = [warning, "HEIF 编码不可用，已改用 JPEG 保存"].compactMap { $0 }.joined(separator: "；")
         }
@@ -112,25 +122,55 @@ actor PhotoProcessor {
         return cropped
     }
 
-    private func encode(_ image: CGImage, jpeg: Bool) throws -> (data: Data, usedJPEGFallback: Bool) {
-        if !jpeg, let data = encode(image, type: .heic, quality: 0.94) {
+    private func encode(_ image: CGImage, jpeg: Bool, options: ProcessingOptions, usedModel: Bool) throws -> (data: Data, usedJPEGFallback: Bool) {
+        if !jpeg, let data = encode(image, type: .heic, quality: 0.94, options: options, usedModel: usedModel) {
             return (data, false)
         }
-        if let data = encode(image, type: .jpeg, quality: 0.95) {
+        if let data = encode(image, type: .jpeg, quality: 0.95, options: options, usedModel: usedModel) {
             return (data, true)
         }
         throw ProcessingError.encodingFailed
     }
 
-    private func encode(_ image: CGImage, type: UTType, quality: CGFloat) -> Data? {
+    private func encode(_ image: CGImage, type: UTType, quality: CGFloat, options: ProcessingOptions, usedModel: Bool) -> Data? {
         autoreleasepool {
             let data = NSMutableData()
             guard let destination = CGImageDestinationCreateWithData(data, type.identifier as CFString, 1, nil) else { return nil }
-            let options: [CFString: Any] = [
-                kCGImageDestinationLossyCompressionQuality: quality,
-                kCGImagePropertyOrientation: 1
-            ]
-            CGImageDestinationAddImage(destination, image, options as CFDictionary)
+            let modeName: String
+            switch options.mode {
+            case .photo: modeName = "photo"
+            case .superPixel: modeName = "super-pixel"
+            case .moon: modeName = "moon"
+            }
+            let comment = "LumaMoonCamera | mode=\(modeName) | model=\(options.model.id) | engine=\(usedModel ? "coreml" : "compatibility-fallback") | displayZoom=\(String(format: "%.3f", Double(options.displayZoom)))x | nativeZoom=\(String(format: "%.3f", Double(options.nativeZoom)))x | softwareCrop=\(String(format: "%.3f", Double(options.extraDigitalCrop)))x | output=\(image.width)x\(image.height) | frames=\(options.frameCount) | detail=\(options.model.isGenerative ? "estimated-generative" : "estimated-conservative")"
+
+            var metadata = options.sourceMetadata
+            var tiff = metadata[kCGImagePropertyTIFFDictionary as String] as? [String: Any] ?? [:]
+            tiff[kCGImagePropertyTIFFOrientation as String] = 1
+            tiff[kCGImagePropertyTIFFImageWidth as String] = image.width
+            tiff[kCGImagePropertyTIFFImageLength as String] = image.height
+            tiff[kCGImagePropertyTIFFImageDescription as String] = comment
+            metadata[kCGImagePropertyTIFFDictionary as String] = tiff
+
+            var exif = metadata[kCGImagePropertyExifDictionary as String] as? [String: Any] ?? [:]
+            exif[kCGImagePropertyExifPixelXDimension as String] = image.width
+            exif[kCGImagePropertyExifPixelYDimension as String] = image.height
+            exif[kCGImagePropertyExifUserComment as String] = comment
+            metadata[kCGImagePropertyExifDictionary as String] = exif
+            metadata[kCGImagePropertyOrientation as String] = 1
+
+            var destinationOptions = metadata
+            destinationOptions[kCGImageDestinationLossyCompressionQuality as String] = quality
+            destinationOptions[kCGImageDestinationMergeMetadata as String] = true
+
+            // Add an equivalent XMP EXIF UserComment as well as the classic EXIF dictionary.
+            // MergeMetadata preserves the capture-time tags supplied by AVCapturePhoto.
+            let xmp = CGImageMetadataCreateMutable()
+            CGImageMetadataRegisterNamespaceForPrefix(xmp, "http://ns.adobe.com/exif/1.0/" as CFString, "exif" as CFString, nil)
+            if CGImageMetadataSetTagWithPath(xmp, nil, "exif:UserComment" as CFString, .text, comment as CFString) {
+                destinationOptions[kCGImageDestinationMetadata as String] = xmp
+            }
+            CGImageDestinationAddImage(destination, image, destinationOptions as CFDictionary)
             return CGImageDestinationFinalize(destination) ? data as Data : nil
         }
     }
