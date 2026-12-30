@@ -165,8 +165,20 @@ struct CameraRootView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(.black.opacity(0.86))
             }
+            // 当前采样母版：原生 0.5× / 1× 镜头走 48MP，其余档位走 12MP 再交给超分。
+            Text(camera.samplingLabel)
+                .font(.caption2.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(camera.samplingLabel.contains("48MP") ? Color.yellow : Color.white.opacity(0.92))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(.black.opacity(0.55), in: Capsule())
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .padding(10)
+                .allowsHitTesting(false)
+
             if camera.mode == .moon {
-                Text("5× 长焦 · 3 帧融合 · 生成纹理由模型推测")
+                Text("5×–200× 长焦裁切 · 3 帧融合 · 生成纹理由模型推测")
                     .font(.caption)
                     .padding(7)
                     .background(.black.opacity(0.55), in: Capsule())
@@ -174,7 +186,7 @@ struct CameraRootView: View {
                     .padding(.top, 14)
                     .allowsHitTesting(false)
             }
-            if zoomRingExpanded && camera.mode != .moon {
+            if zoomRingExpanded {
                 // 半圆轮盘浮在预览上沿展开，不参与布局，所以预览不会因为展开而跳动。
                 ZoomRingView(
                     zoom: Binding(get: { camera.displayZoom }, set: { camera.setZoom($0) }),
@@ -228,15 +240,12 @@ struct CameraRootView: View {
 
     @ViewBuilder
     private var zoomArea: some View {
-        if camera.mode == .moon {
-            Label("5× 长焦 · 月亮专用处理", systemImage: "moon.stars.fill")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.yellow)
-                .frame(height: 62)
-        } else {
-            zoomCapsule
-        }
+        // 三种模式共用同一个变焦胶囊：月亮模式现在也能在 5×–200× 之间滑动裁切。
+        zoomCapsule
     }
+
+    private var zoomMinimum: CGFloat { camera.mode.zoomStops.first ?? 0.5 }
+    private var zoomMaximum: CGFloat { camera.mode.zoomStops.last ?? 300 }
 
     private var zoomCapsule: some View {
         VStack(spacing: 3) {
@@ -273,10 +282,10 @@ struct CameraRootView: View {
                 }
                 if zoomDragBase == nil { zoomDragBase = camera.displayZoom }
                 guard let base = zoomDragBase else { return }
-                // 上推/右推放大，下推/左推缩小；300pt 走完 0.5×–300× 的全量程。
+                // 上推/右推放大，下推/左推缩小；300pt 走完当前模式的全量程（月亮为 5×–200×）。
                 let progress = Double(value.translation.width - value.translation.height) / 300
-                let span = log(Double(CameraZoomMapping.maximumDisplayZoom) / 0.5)
-                let target = base * CGFloat(exp(progress * span))
+                let span = log(Double(zoomMaximum / zoomMinimum))
+                let target = min(zoomMaximum, max(zoomMinimum, base * CGFloat(exp(progress * span))))
                 camera.setZoom(target)
             }
             .onEnded { _ in
