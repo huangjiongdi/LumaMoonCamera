@@ -373,16 +373,30 @@ final class CameraController: NSObject, ObservableObject {
 
     private func applyLensPolicyLocked(device: AVCaptureDevice, nativeFactor: CGFloat) throws {
         let isVirtual = device.deviceType == .builtInTripleCamera || device.deviceType == .builtInDualWideCamera
-        guard isVirtual else { lockedLensType = nil; return }
-        let expected = expectedLens(for: sessionMode, nativeFactor: nativeFactor)
-        guard expected != lockedLensType else { return }
-        if lockedLensType != nil {
-            device.setPrimaryConstituentDeviceSwitchingBehavior(.auto, restrictedSwitchingBehaviorConditions: [])
+        guard isVirtual, device.isPrimaryConstituentDeviceSwitchingBehaviorSupported else {
             lockedLensType = nil
+            return
         }
-        guard let expected, device.isPrimaryConstituentDeviceSwitchingBehaviorLockedWithDeviceSupported,
-              let constituent = device.constituentDevices.first(where: { $0.deviceType == expected }) else { return }
-        try device.setPrimaryConstituentDeviceSwitchingBehaviorLockedWith(constituent)
+        let expected = expectedLens(for: sessionMode, nativeFactor: nativeFactor)
+        guard let expected else {
+            if lockedLensType != nil {
+                device.setPrimaryConstituentDeviceSwitchingBehavior(.auto, restrictedSwitchingBehaviorConditions: [])
+                lockedLensType = nil
+            }
+            return
+        }
+        // The public API can only pin the currently active constituent, so wait until the
+        // requested zoom has made the system select the target lens, then lock it in place.
+        guard device.activePrimaryConstituent?.deviceType == expected else {
+            if lockedLensType != nil {
+                device.setPrimaryConstituentDeviceSwitchingBehavior(.auto, restrictedSwitchingBehaviorConditions: [])
+                lockedLensType = nil
+            }
+            return
+        }
+        if lockedLensType != expected {
+            device.setPrimaryConstituentDeviceSwitchingBehavior(.locked, restrictedSwitchingBehaviorConditions: [])
+        }
         lockedLensType = expected
     }
 
