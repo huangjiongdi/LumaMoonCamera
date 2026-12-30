@@ -48,8 +48,10 @@ enum OutputResolution: Int, CaseIterable, Identifiable {
     var title: String { "\(rawValue)MP" }
     var pixelCount: Int { rawValue * 1_000_000 }
 
-    static let standard: [OutputResolution] = [.mp12, .mp24, .mp48, .mp50, .mp64]
-    static let superPixel: [OutputResolution] = [.mp100, .mp200]
+    /// 主界面一次排开：12 / 24 / 48 在最前，50 / 64 紧随其后，100MP 也并进同一行。
+    static let standard: [OutputResolution] = [.mp12, .mp24, .mp48, .mp50, .mp64, .mp100]
+    /// 高像素（超级像素）只保留 200MP 一档。
+    static let superPixel: [OutputResolution] = [.mp200]
 }
 
 enum FlashSetting: String, CaseIterable, Identifiable {
@@ -132,27 +134,44 @@ struct CameraZoomPlan: Equatable {
 enum CameraZoomMapping {
     static let maximumDisplayZoom: CGFloat = 300
 
+    /// 界面显示的是等效焦距倍率（1× = 广角）。虚拟多摄的 videoZoomFactor 基准因机型而异：
+    /// 若 constituentDevices 以超广角打头，则 1.0 = 0.5×，显示倍率要乘 2；
+    /// 若以广角打头，则 1.0 = 1×，系数为 1。运行时用 deviceUnit(ultraWideIsBase:) 判定。
+    static let deviceFactorPerDisplayUnit: CGFloat = 2
+    static let telephotoDisplayZoom: CGFloat = 5
+
+    static func deviceUnit(ultraWideIsBase: Bool) -> CGFloat {
+        ultraWideIsBase ? 2 : 1
+    }
+
     static func nearestNativeZoom(to requested: CGFloat) -> CGFloat {
         let stops = CaptureMode.superPixel.zoomStops
         return stops.min { abs(log($0 / requested)) < abs(log($1 / requested)) } ?? 1
     }
 
-    static func plan(requested: CGFloat, mode: CaptureMode, maximumNative: CGFloat) -> CameraZoomPlan {
-        let requested = min(maximumDisplayZoom, max(0.5, requested))
+    static func plan(requested: CGFloat, mode: CaptureMode, maximumNative: CGFloat, deviceUnit: CGFloat = 2) -> CameraZoomPlan {
+        let unit = max(0.5, deviceUnit)
         let maximum = max(0.5, maximumNative)
-        let telephoto = min(5, maximum)
+        let clamped = min(maximumDisplayZoom, max(0.5, requested))
+        let display: CGFloat
+        switch mode {
+        case .moon: display = telephotoDisplayZoom
+        case .superPixel: display = nearestNativeZoom(to: clamped)
+        case .photo: display = clamped
+        }
+        let desired = display * unit
+        // 5× 长焦在设备坐标系里的位置同样是 display(5) × unit，不能写死成 10。
+        let telephoto = min(telephotoDisplayZoom * unit, maximum)
         switch mode {
         case .moon:
-            return CameraZoomPlan(nativeFactor: telephoto, extraCrop: 1)
+            return CameraZoomPlan(nativeFactor: telephoto, extraCrop: max(1, desired / telephoto))
         case .superPixel:
-            let native = min(maximum, nearestNativeZoom(to: requested))
-            return CameraZoomPlan(nativeFactor: native, extraCrop: 1)
+            return CameraZoomPlan(nativeFactor: min(maximum, desired), extraCrop: 1)
         case .photo:
-            if requested > 5 {
-                return CameraZoomPlan(nativeFactor: telephoto, extraCrop: requested / telephoto)
+            if desired > telephoto {
+                return CameraZoomPlan(nativeFactor: telephoto, extraCrop: desired / telephoto)
             }
-            let native = min(maximum, requested)
-            return CameraZoomPlan(nativeFactor: native, extraCrop: requested > maximum ? requested / maximum : 1)
+            return CameraZoomPlan(nativeFactor: min(maximum, max(0.5, desired)), extraCrop: 1)
         }
     }
 }
