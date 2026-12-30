@@ -44,8 +44,18 @@ actor PhotoProcessor {
             }
         }
         guard var source = decoded.first else { throw ProcessingError.invalidImage }
+        var cropNote: String?
         if options.extraDigitalCrop > 1.001 {
-            source = try centerCrop(source, factor: options.extraDigitalCrop)
+            // Cropping 12 MP by 60x leaves ~0.3 MP, so every output pixel would be invented and the
+            // render reads as mush plus grain. Cap the optical-equivalent crop, pre-denoise, and let
+            // the super-resolution stage carry the rest of the magnification.
+            let effectiveCrop = min(options.extraDigitalCrop, 12)
+            if effectiveCrop < options.extraDigitalCrop {
+                cropNote = String(format: "%.0f× 裁切已按 %.0f× 上限处理（更高倍率由超分放大）",
+                                  Double(options.extraDigitalCrop), Double(effectiveCrop))
+            }
+            source = try centerCrop(source, factor: effectiveCrop)
+            source = try denoiseForExtremeCrop(source, amount: min(0.9, 0.35 + effectiveCrop / 24))
         }
         progress(0.12)
 
@@ -69,12 +79,23 @@ actor PhotoProcessor {
             didUseModel = true
         } catch {
             let modelError = error
-            do {
-                output = try engine.fallbackProcess(source, resolution: options.resolution, tuning: processingTuning)
-                warning = "\(model.displayName) 模型处理失败：\(modelError.localizedDescription)；已用兼容增强保存照片"
-            } catch {
-                output = source
-                warning = "\(model.displayName) 模型处理失败：\(modelError.localizedDescription)；内存或编码资源不足，已保存未超分照片"
+            // A generative model can fail on extreme crops; retry with the conservative default
+            // before giving up so the photo is still super-resolved.
+            if options.extraDigitalCrop > 4, model.id != SuperResolutionModelDefinition.default.id,
+               let retried = try? engine.process(source, resolution: options.resolution,
+                                                 model: .default, tuning: processingTuning,
+                                                 progress: { value in progress(0.12 + value * 0.78) }) {
+                output = retried
+                didUseModel = true
+                warning = "\(model.displayName) 在高倍裁切下失败（\(modelError.localizedDescription)）；已自动改用 \(SuperResolutionModelDefinition.default.displayName) 完成超分"
+            } else {
+                do {
+                    output = try engine.fallbackProcess(source, resolution: options.resolution, tuning: processingTuning)
+                    warning = "\(model.displayName) 模型处理失败：\(modelError.localizedDescription)；已用兼容增强保存照片"
+                } catch {
+                    output = source
+                    warning = "\(model.displayName) 模型处理失败：\(modelError.localizedDescription)；内存或编码资源不足，已保存未超分照片"
+                }
             }
         }
 
@@ -95,6 +116,9 @@ actor PhotoProcessor {
         let encoded = try encode(finalImage, jpeg: options.tuning.jpegInsteadOfHEIF, options: options, usedModel: didUseModel)
         if encoded.usedJPEGFallback && !options.tuning.jpegInsteadOfHEIF {
             warning = [warning, "HEIF 编码不可用，已改用 JPEG 保存"].compactMap { $0 }.joined(separator: "；")
+        }
+        if let cropNote {
+            warning = [cropNote, warning].compactMap { $0 }.joined(separator: "；")
         }
         let thumbnail = makeThumbnail(finalImage)
         progress(1)
@@ -169,6 +193,19 @@ actor PhotoProcessor {
         canvas.interpolationQuality = .high
         canvas.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
         return canvas.makeImage()
+    }
+
+    /// Extreme crops amplify sensor grain; denoise before the model sees it, otherwise the network
+    /// upscales the grain into visible speckle.
+    private func denoiseForExtremeCrop(_ image: CGImage, amount: Double) throws -> CGImage {
+        let source = CIImage(cgImage: image)
+        let denoised = CIFilter(name: "CINoiseReduction", parameters: [
+            kCIInputImageKey: source,
+            kCIInputNoiseLevelKey: 0.02 + 0.06 * amount,
+            kCIInputSharpnessKey: 0.35
+        ])?.outputImage ?? source
+        guard let output = context.createCGImage(denoised, from: source.extent) else { return image }
+        return output
     }
 
     private func centerCrop(_ image: CGImage, factor: CGFloat) throws -> CGImage {        let width = CGFloat(image.width) / factor
