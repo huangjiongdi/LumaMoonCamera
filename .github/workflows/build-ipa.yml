@@ -69,28 +69,28 @@ jobs:
             LumaMoonCamera/Resources/Models
             LumaMoonCamera/Resources/Licenses
             artifacts/model-report.json
-          key: coreml-ten-${{ hashFiles('Scripts/convert_models.py', 'Scripts/requirements.txt') }}
+          key: coreml-twenty-${{ hashFiles('Scripts/convert_models.py', 'Scripts/requirements.txt') }}
           save-always: true
-          restore-keys: coreml-ten-
+          restore-keys: coreml-
       - name: Install conversion dependencies
         if: steps.model-cache.outputs.cache-hit != 'true'
         run: python -m pip install -r Scripts/requirements.txt
       - name: Invalidate only the precision-fixed SwinIR Real model
         if: steps.model-cache.outputs.cache-hit != 'true'
         run: rm -rf LumaMoonCamera/Resources/Models/SwinIR_Real_x2.mlpackage
-      - name: Convert ten independent Core ML models
+      - name: Convert twenty independent Core ML models
         if: steps.model-cache.outputs.cache-hit != 'true'
         run: python Scripts/convert_models.py
       - name: Verify model packages and licenses
         run: |
-          test "$(find LumaMoonCamera/Resources/Models -maxdepth 1 -name '*.mlpackage' | wc -l | tr -d ' ')" = "10"
+          test "$(find LumaMoonCamera/Resources/Models -maxdepth 1 -name '*.mlpackage' | wc -l | tr -d ' ')" = "20"
           test "$(find LumaMoonCamera/Resources/Licenses -type f | wc -l | tr -d ' ')" -ge "6"
           python - <<'PY'
           import json
           from pathlib import Path
           packages = sorted(Path('LumaMoonCamera/Resources/Models').glob('*.mlpackage'))
           data = json.loads(Path('artifacts/model-report.json').read_text())
-          assert len(data) == 10 and len({m['id'] for m in data}) == 10
+          assert len(data) == 20 and len({m['id'] for m in data}) == 20
           for package in packages:
               assert (package / 'Manifest.json').is_file(), package
           print('Verified:', ', '.join(p.stem for p in packages))
@@ -101,7 +101,7 @@ jobs:
           brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
           brew list xcbeautify >/dev/null 2>&1 || brew install xcbeautify
           xcodegen generate --spec project.yml
-      - name: Run geometry and inference tests for all ten models
+      - name: Run geometry, EXIF and inference tests for all twenty models
         run: |
           set -o pipefail
           xcodebuild test \
@@ -161,13 +161,13 @@ jobs:
             -exportPath "$RUNNER_TEMP/export" \
             -exportOptionsPlist ExportOptions.plist
           cp "$RUNNER_TEMP/export/LumaMoonCamera.ipa" artifacts/LumaMoonCamera-iPhone16ProMax.ipa
-      - name: Inspect signature, entitlements and ten compiled models
+      - name: Inspect signature, entitlements and twenty compiled models
         run: |
           set -euo pipefail
           APP="$RUNNER_TEMP/LumaMoonCamera.xcarchive/Products/Applications/LumaMoonCamera.app"
           codesign --verify --deep --strict --verbose=2 "$APP"
           MODEL_COUNT=$(find "$APP" -maxdepth 1 -name '*.mlmodelc' | wc -l | tr -d ' ')
-          test "$MODEL_COUNT" = "10"
+          test "$MODEL_COUNT" = "20"
           security cms -D -i "$APP/embedded.mobileprovision" > "$RUNNER_TEMP/embedded-profile.plist"
           EMBEDDED_ID=$(/usr/libexec/PlistBuddy -c 'Print Entitlements:application-identifier' "$RUNNER_TEMP/embedded-profile.plist")
           test "$EMBEDDED_ID" = "VVAG93HGLX.app.apple6651.lynx3542"
@@ -181,13 +181,13 @@ jobs:
         run: |
           set -euo pipefail
           FILES=(artifacts/LumaMoonCamera-iPhone16ProMax.ipa artifacts/SHA256SUMS.txt artifacts/model-report.json)
-          if gh release view v1.0.1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload v1.0.1 "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          if gh release view v1.2.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload v1.2.0 "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create v1.0.1 "${FILES[@]}" \
+            gh release create v1.2.0 "${FILES[@]}" \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
-              --title 'Luma Moon Camera v1.0.1' \
-              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. Includes ten independently converted Core ML super-resolution models. Camera access and Photos add-only permission are required.'
+              --title 'Luma Moon Camera v1.2.0' \
+              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. Adds 300x digital zoom, per-mode model rotation, an in-app gallery with reflection suppression, second-pass super resolution and macro enhancement, plus launch-time camera and Photos permission prompts. Camera access and Photos add-only permission are required.'
           fi
-          gh release view v1.0.1 --repo "$GITHUB_REPOSITORY" --json url,assets
+          gh release view v1.2.0 --repo "$GITHUB_REPOSITORY" --json url,assets
