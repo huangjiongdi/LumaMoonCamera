@@ -23,9 +23,13 @@ final class SuperResolutionEngine {
         progress: @escaping (Double) -> Void
     ) throws -> CGImage {
         let model = try loadModel(definition)
-        let workingSource = try prepareSource(source, resolution: resolution, modelScale: definition.scale)
+        // Rendering 100–200 MP directly needs a 0.8 GB canvas and 20k+ tiles, which reads as a
+        // frozen progress bar on device. Super-resolve on a bounded canvas instead; the caller
+        // resamples to the requested pixel count afterwards.
+        let rendered = OutputResolution(rawValue: min(resolution.rawValue, 48)) ?? .mp48
+        let workingSource = try prepareSource(source, resolution: rendered, modelScale: definition.scale)
         progress(0.02)
-        return try renderTiled(source: workingSource, resolution: resolution, tuning: tuning, progress: progress) { [self] input in
+        return try renderTiled(source: workingSource, resolution: rendered, tuning: tuning, progress: progress) { [self] input in
             try predict(model: model, input: input)
         }
     }
