@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Convert ten official super-resolution checkpoints to fixed-tile Core ML packages.
+"""Convert twenty official super-resolution checkpoints to fixed-tile Core ML packages.
 
 Inputs are RGB tiles [1, 3, 128, 128], normalized to 0...1. Outputs stay tensors so
 the iOS app can clamp and convert them without an implicit 0...255 conversion.
@@ -37,6 +37,16 @@ MODELS = [
     {"id": "Swin2SR_Lightweight_x2", "kind": "spandrel", "scale": 2, "url": "https://github.com/mv-lab/swin2sr/releases/download/v0.0.1/Swin2SR_Lightweight_X2_64.pth"},
     {"id": "BSRGANx2", "kind": "spandrel", "scale": 2, "url": "https://github.com/cszn/KAIR/releases/download/v1.0/BSRGANx2.pth"},
     {"id": "SwiftSRGAN_x2", "kind": "spandrel", "scale": 2, "url": "https://github.com/Koushik0901/Swift-SRGAN/releases/download/v0.1/swift_srgan_2x.pth.tar"},
+    {"id": "RealESRGAN_x2plus", "kind": "spandrel", "scale": 2, "url": "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth"},
+    {"id": "RealESRGAN_Anime6B_x4", "kind": "spandrel", "scale": 4, "url": "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth"},
+    {"id": "RealESRGeneral_WDN_x4", "kind": "spandrel", "scale": 4, "url": "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-wdn-x4v3.pth"},
+    {"id": "SwinIR_Real_x4_GAN", "kind": "spandrel", "scale": 4, "url": "https://github.com/JingyunLiang/SwinIR/releases/download/v0.0/003_realSR_BSRGAN_DFO_s64w8_SwinIR-M_x4_GAN.pth"},
+    {"id": "SwinIR_Real_x4_PSNR", "kind": "spandrel", "scale": 4, "url": "https://github.com/JingyunLiang/SwinIR/releases/download/v0.0/003_realSR_BSRGAN_DFO_s64w8_SwinIR-M_x4_PSNR.pth"},
+    {"id": "SwinIR_Classical_x4", "kind": "spandrel", "scale": 4, "url": "https://github.com/JingyunLiang/SwinIR/releases/download/v0.0/001_classicalSR_DF2K_s64w8_SwinIR-M_x4.pth"},
+    {"id": "Swin2SR_Classical_x4", "kind": "spandrel", "scale": 4, "url": "https://github.com/mv-lab/swin2sr/releases/download/v0.0.1/Swin2SR_ClassicalSR_X4_64.pth"},
+    {"id": "Swin2SR_Realworld_x4", "kind": "spandrel", "scale": 4, "url": "https://github.com/mv-lab/swin2sr/releases/download/v0.0.1/Swin2SR_RealworldSR_X4_64_BSRGAN_PSNR.pth"},
+    {"id": "BSRGANx4", "kind": "spandrel", "scale": 4, "url": "https://github.com/cszn/KAIR/releases/download/v1.0/BSRGAN.pth"},
+    {"id": "IMDN_x4", "kind": "spandrel", "scale": 4, "url": "https://github.com/cszn/KAIR/releases/download/v1.0/imdn_x4.pth"},
 ]
 
 LICENSES = {
@@ -127,7 +137,7 @@ def convert(spec: dict) -> dict:
     destination = OUTPUT / f"{spec['id']}.mlpackage"
     checkpoint = CACHE / f"{spec['id']}.pth"
     sha256 = download(spec["url"], checkpoint)
-    precision_name = "float32" if spec["id"] == "SwinIR_Real_x2" else "float16"
+    precision_name = "float32" if spec["id"] in {"SwinIR_Real_x2", "SwinIR_Real_x4_GAN", "SwinIR_Real_x4_PSNR"} else "float16"
     if destination.exists():
         print(f"Using cached {destination.name}", flush=True)
         return {**spec, "sha256": sha256, "precision": precision_name, "cached": True}
