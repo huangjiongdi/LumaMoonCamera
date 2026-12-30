@@ -147,8 +147,6 @@ actor PhotoProcessor {
             var metadata = options.sourceMetadata
             var tiff = metadata[kCGImagePropertyTIFFDictionary as String] as? [String: Any] ?? [:]
             tiff[kCGImagePropertyTIFFOrientation as String] = 1
-            tiff[kCGImagePropertyTIFFImageWidth as String] = image.width
-            tiff[kCGImagePropertyTIFFImageLength as String] = image.height
             tiff[kCGImagePropertyTIFFImageDescription as String] = comment
             metadata[kCGImagePropertyTIFFDictionary as String] = tiff
 
@@ -157,6 +155,8 @@ actor PhotoProcessor {
             exif[kCGImagePropertyExifPixelYDimension as String] = image.height
             exif[kCGImagePropertyExifUserComment as String] = comment
             metadata[kCGImagePropertyExifDictionary as String] = exif
+            metadata[kCGImagePropertyPixelWidth as String] = image.width
+            metadata[kCGImagePropertyPixelHeight as String] = image.height
             metadata[kCGImagePropertyOrientation as String] = 1
 
             var destinationOptions = metadata
