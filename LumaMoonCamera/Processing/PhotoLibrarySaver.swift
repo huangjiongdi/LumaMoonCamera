@@ -26,7 +26,9 @@ enum PhotoLibrarySaver {
                     else { continuation.resume(throwing: error ?? ProcessingError.encodingFailed) }
                 }
             }
-            return PhotoSaveOutcome(warning: nil, backupURL: nil)
+            // Keep an app-local copy so the in-app gallery always has the photo.
+            let local = try? PhotoBackupStore.save(data: data)
+            return PhotoSaveOutcome(warning: nil, backupURL: local)
         } catch {
             let url = try PhotoBackupStore.save(data: data)
             return PhotoSaveOutcome(
