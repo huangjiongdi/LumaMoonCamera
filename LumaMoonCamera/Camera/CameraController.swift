@@ -25,11 +25,18 @@ final class CameraController: NSObject, ObservableObject {
     @Published var timerSeconds = 0
     @Published var tuning = CaptureTuning()
     @Published private(set) var displayZoom: CGFloat = 1
+    @Published private(set) var nativeZoom: CGFloat = 1
     @Published private(set) var extraDigitalCrop: CGFloat = 1
+    @Published private(set) var activeLensDescription = "广角 1×"
+    @Published private(set) var nativeLensConfirmed = true
     @Published private(set) var lastBackupURL: URL?
 
     private var videoDeviceInput: AVCaptureDeviceInput?
     private var started = false
+    private var sessionMode: CaptureMode = .photo
+    private var selectedModels: [CaptureMode: SuperResolutionModelDefinition] = [:]
+    private var modeZooms: [CaptureMode: CGFloat] = [.photo: 1, .superPixel: 1, .moon: 5]
+    private var lockedLensType: AVCaptureDevice.DeviceType?
     private var captureTask: Task<Void, Never>?
     private var groups: [UUID: CaptureGroup] = [:]
     private var photoGroupIDs: [Int64: UUID] = [:]
@@ -38,7 +45,7 @@ final class CameraController: NSObject, ObservableObject {
     private var lastReportedProgress = 0.0
 
     private final class CaptureGroup {
-        let options: ProcessingOptions
+        var options: ProcessingOptions
         let expected: Int
         var images: [Data] = []
         var completed = 0
@@ -112,28 +119,29 @@ final class CameraController: NSObject, ObservableObject {
 
     func changeMode(_ newMode: CaptureMode) {
         guard newMode != mode, !isCapturing else { return }
+        selectedModels[mode] = selectedModel
+        modeZooms[mode] = displayZoom
         mode = newMode
+        selectedModel = selectedModels[newMode] ?? newMode.defaultModel
         CameraHaptics.modeChanged()
         resetZoomRequests()
-        let targetZoom: CGFloat = newMode == .moon ? 5 : 1
+        let targetZoom = newMode == .moon ? 5 : (modeZooms[newMode] ?? 1)
         sessionQueue.async {
-            let wantsMainOnly = newMode == .superPixel
-            let isMainOnly = self.videoDeviceInput?.device.deviceType == .builtInWideAngleCamera
-            if self.videoDeviceInput == nil || wantsMainOnly != isMainOnly {
-                self.configureSession()
-            } else {
-                self.applyDeviceTuning(self.tuning)
-            }
+            // Keep the same virtual camera input. Rebuilding it for every mode used to race
+            // pending zoom writes and could freeze or terminate a high-zoom session.
+            self.sessionMode = newMode
+            self.applyDeviceTuning(self.tuning)
             self.setZoomInternal(targetZoom)
         }
     }
 
     func setZoom(_ value: CGFloat) {
-        guard mode != .superPixel else { return }
-        let clamped = min(200, max(0.5, value))
-        DispatchQueue.main.async { self.displayZoom = clamped }
+        guard mode != .moon else { return }
+        let clamped = min(CameraZoomMapping.maximumDisplayZoom, max(0.5, value))
+        let target = mode == .superPixel ? CameraZoomMapping.nearestNativeZoom(to: clamped) : clamped
+        DispatchQueue.main.async { self.displayZoom = target }
         zoomLock.lock()
-        let shouldSchedule = zoomRequests.enqueue(clamped)
+        let shouldSchedule = zoomRequests.enqueue(target)
         zoomLock.unlock()
         guard shouldSchedule else { return }
         sessionQueue.async { self.drainZoomRequests() }
@@ -184,7 +192,9 @@ final class CameraController: NSObject, ObservableObject {
             resolution: currentResolution,
             model: selectedModel,
             tuning: tuning,
-            extraDigitalCrop: mode == .superPixel ? 1 : extraDigitalCrop
+            extraDigitalCrop: mode == .superPixel ? 1 : extraDigitalCrop,
+            displayZoom: mode == .moon ? 5 : displayZoom,
+            nativeZoom: nativeZoom
         )
         let count = mode == .moon ? 3 : 1
         captureTask?.cancel()
@@ -211,6 +221,10 @@ final class CameraController: NSObject, ObservableObject {
             self.sessionQueue.async {
                 guard self.videoDeviceInput != nil else {
                     self.finishGroupWithError(groupID, CameraError.deviceUnavailable)
+                    return
+                }
+                if options.mode != .photo && !self.nativeLensMatchesRequest(for: options.mode) {
+                    self.finishGroupWithError(groupID, CameraError.nativeLensUnavailable)
                     return
                 }
                 for _ in 0..<count {
@@ -244,15 +258,11 @@ final class CameraController: NSObject, ObservableObject {
         defer { session.commitConfiguration() }
         session.sessionPreset = .photo
 
-        let wantsMainOnly = mode == .superPixel
-        let device: AVCaptureDevice?
-        if wantsMainOnly {
-            device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
-        } else {
-            device = AVCaptureDevice.default(.builtInTripleCamera, for: .video, position: .back)
-                ?? AVCaptureDevice.default(.builtInDualWideCamera, for: .video, position: .back)
-                ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
-        }
+        let device = AVCaptureDevice.default(.builtInTripleCamera, for: .video, position: .back)
+            ?? AVCaptureDevice.default(.builtInDualWideCamera, for: .video, position: .back)
+            ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
+            ?? AVCaptureDevice.default(.builtInTelephotoCamera, for: .video, position: .back)
+            ?? AVCaptureDevice.default(.builtInUltraWideCamera, for: .video, position: .back)
         guard let device else {
             DispatchQueue.main.async { self.statusMessage = "未找到可用后置相机" }
             return
@@ -324,33 +334,77 @@ final class CameraController: NSObject, ObservableObject {
 
     private func setZoomInternal(_ requestedDisplayZoom: CGFloat) {
         guard let device = videoDeviceInput?.device else { return }
-        let requested = mode == .superPixel ? 1 : min(200, max(0.5, requestedDisplayZoom))
-        let switchOver = device.virtualDeviceSwitchOverVideoZoomFactors
-            .compactMap { CGFloat($0.doubleValue) }
-            .sorted()
-            .first
-        let isVirtual = device.deviceType == .builtInTripleCamera || device.deviceType == .builtInDualWideCamera
-        let virtualMultiplier = isVirtual ? (switchOver ?? 2) : 1
-        let cap = max(1, min(device.activeFormat.videoMaxZoomFactor, device.maxAvailableVideoZoomFactor))
-        let plan = CameraZoomMapping.plan(requested: requested, virtualMultiplier: virtualMultiplier, maximumNative: cap)
-
-        // Sliding can produce hundreds of events. Coalescing is handled above; avoid another
-        // lock/ramp cancellation when the latest request already matches the hardware factor.
-        if abs(device.videoZoomFactor - plan.nativeFactor) > 0.0001 {
-            do {
-                try device.lockForConfiguration()
+        let requested: CGFloat
+        switch sessionMode {
+        case .moon: requested = 5
+        case .superPixel: requested = CameraZoomMapping.nearestNativeZoom(to: requestedDisplayZoom)
+        case .photo: requested = min(CameraZoomMapping.maximumDisplayZoom, max(0.5, requestedDisplayZoom))
+        }
+        let cap = max(0.5, min(device.activeFormat.videoMaxZoomFactor, device.maxAvailableVideoZoomFactor))
+        let plan = CameraZoomMapping.plan(requested: requested, mode: sessionMode, maximumNative: cap)
+        do {
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
+            try applyLensPolicyLocked(device: device, nativeFactor: plan.nativeFactor)
+            if abs(device.videoZoomFactor - plan.nativeFactor) > 0.0001 {
                 if device.isRampingVideoZoom { device.cancelVideoZoomRamp() }
                 device.videoZoomFactor = plan.nativeFactor
-                device.unlockForConfiguration()
-            } catch {
-                DispatchQueue.main.async { self.statusMessage = "变焦暂不可用，请轻点变焦环重试" }
-                return
             }
+        } catch {
+            DispatchQueue.main.async { self.statusMessage = "镜头或变焦暂不可用，请重试" }
+            return
         }
+        let lensState = currentLensState(device: device, nativeFactor: plan.nativeFactor)
         DispatchQueue.main.async {
             self.displayZoom = requested
+            self.nativeZoom = plan.nativeFactor
             self.extraDigitalCrop = plan.extraCrop
+            self.activeLensDescription = lensState.description
+            self.nativeLensConfirmed = lensState.confirmed
         }
+    }
+
+    private func expectedLens(for mode: CaptureMode, nativeFactor: CGFloat) -> AVCaptureDevice.DeviceType? {
+        guard mode != .photo else { return nil }
+        if mode == .moon || nativeFactor >= 4 { return .builtInTelephotoCamera }
+        if nativeFactor < 0.75 { return .builtInUltraWideCamera }
+        return .builtInWideAngleCamera
+    }
+
+    private func applyLensPolicyLocked(device: AVCaptureDevice, nativeFactor: CGFloat) throws {
+        let isVirtual = device.deviceType == .builtInTripleCamera || device.deviceType == .builtInDualWideCamera
+        guard isVirtual else { lockedLensType = nil; return }
+        let expected = expectedLens(for: sessionMode, nativeFactor: nativeFactor)
+        guard expected != lockedLensType else { return }
+        if lockedLensType != nil {
+            device.setPrimaryConstituentDeviceSwitchingBehavior(.auto, restrictedSwitchingBehaviorConditions: [])
+            lockedLensType = nil
+        }
+        guard let expected, device.isPrimaryConstituentDeviceSwitchingBehaviorLockedWithDeviceSupported,
+              let constituent = device.constituentDevices.first(where: { $0.deviceType == expected }) else { return }
+        try device.setPrimaryConstituentDeviceSwitchingBehaviorLockedWith(constituent)
+        lockedLensType = expected
+    }
+
+    private func nativeLensMatchesRequest(for mode: CaptureMode) -> Bool {
+        guard let device = videoDeviceInput?.device else { return false }
+        let expected = expectedLens(for: mode, nativeFactor: device.videoZoomFactor)
+        guard let expected else { return true }
+        let active = device.activePrimaryConstituent ?? (device.deviceType == expected ? device : nil)
+        return active?.deviceType == expected
+    }
+
+    private func currentLensState(device: AVCaptureDevice, nativeFactor: CGFloat) -> (description: String, confirmed: Bool) {
+        let expected = expectedLens(for: sessionMode, nativeFactor: nativeFactor)
+        let activeType = device.activePrimaryConstituent?.deviceType ?? expected ?? device.deviceType
+        let name: String
+        switch activeType {
+        case .builtInUltraWideCamera: name = "超广角 0.5×"
+        case .builtInTelephotoCamera: name = "长焦 5×"
+        default: name = nativeFactor > 1.5 ? "广角裁切/融合" : "广角 1×"
+        }
+        let confirmed = expected == nil || activeType == expected
+        return (confirmed ? name : "\(name) · 等待目标镜头", confirmed)
     }
 
     private func applyDeviceTuning(_ value: CaptureTuning) {
@@ -375,12 +429,12 @@ final class CameraController: NSObject, ObservableObject {
             } else if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
                 device.whiteBalanceMode = .continuousAutoWhiteBalance
             }
-            if value.manualFocusEnabled || mode == .moon, device.isFocusModeSupported(.locked) {
+            if value.manualFocusEnabled || sessionMode == .moon, device.isFocusModeSupported(.locked) {
                 device.setFocusModeLocked(lensPosition: min(1, max(0, value.focusPosition)))
             } else if device.isFocusModeSupported(.continuousAutoFocus) {
                 device.focusMode = .continuousAutoFocus
             }
-            if device.isLowLightBoostSupported { device.automaticallyEnablesLowLightBoostWhenAvailable = mode != .moon }
+            if device.isLowLightBoostSupported { device.automaticallyEnablesLowLightBoostWhenAvailable = sessionMode != .moon }
         } catch {
             DispatchQueue.main.async { self.statusMessage = "部分参数当前不可调" }
         }
@@ -485,6 +539,9 @@ extension CameraController: AVCapturePhotoCaptureDelegate {
                 group.lastError = error
             } else if let data = photo.fileDataRepresentation() {
                 group.images.append(data)
+                if group.options.sourceMetadata.isEmpty {
+                    group.options.sourceMetadata = photo.metadata
+                }
             } else {
                 group.lastError = CameraError.emptyPhoto
             }
@@ -494,6 +551,7 @@ extension CameraController: AVCapturePhotoCaptureDelegate {
             if group.images.isEmpty {
                 self.finishGroupWithError(groupID, group.lastError ?? CameraError.emptyPhoto)
             } else {
+                group.options.frameCount = group.images.count
                 self.processGroup(groupID, group)
             }
         }
@@ -509,12 +567,14 @@ extension CameraController: AVCapturePhotoCaptureDelegate {
 enum CameraError: LocalizedError {
     case deviceUnavailable
     case captureSettingsUnavailable
+    case nativeLensUnavailable
     case emptyPhoto
 
     var errorDescription: String? {
         switch self {
         case .deviceUnavailable: return "相机暂不可用，请稍后重试"
         case .captureSettingsUnavailable: return "当前相机不支持所选拍摄格式"
+        case .nativeLensUnavailable: return "目标原生镜头尚未就位，请保持画面稳定后重试"
         case .emptyPhoto: return "未获得照片数据，请重新拍摄"
         }
     }
