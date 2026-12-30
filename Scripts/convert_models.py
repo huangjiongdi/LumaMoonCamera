@@ -46,7 +46,7 @@ MODELS = [
     {"id": "Swin2SR_Classical_x4", "kind": "spandrel", "scale": 4, "url": "https://github.com/mv-lab/swin2sr/releases/download/v0.0.1/Swin2SR_ClassicalSR_X4_64.pth"},
     {"id": "Swin2SR_Realworld_x4", "kind": "spandrel", "scale": 4, "url": "https://github.com/mv-lab/swin2sr/releases/download/v0.0.1/Swin2SR_RealworldSR_X4_64_BSRGAN_PSNR.pth"},
     {"id": "BSRGANx4", "kind": "spandrel", "scale": 4, "url": "https://github.com/cszn/KAIR/releases/download/v1.0/BSRGAN.pth"},
-    {"id": "IMDN_x4", "kind": "spandrel", "scale": 4, "url": "https://github.com/cszn/KAIR/releases/download/v1.0/imdn_x4.pth"},
+    {"id": "SwinIR_Lightweight_x4", "kind": "spandrel", "scale": 4, "url": "https://github.com/JingyunLiang/SwinIR/releases/download/v0.0/002_lightweightSR_DIV2K_s64w8_SwinIR-S_x4.pth"},
 ]
 
 LICENSES = {
