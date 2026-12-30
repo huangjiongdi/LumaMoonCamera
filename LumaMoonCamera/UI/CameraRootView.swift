@@ -6,6 +6,7 @@ struct CameraRootView: View {
     @State private var showSettings = false
     @State private var showExposure = false
     @State private var zoomRingExpanded = false
+    @State private var zoomDragBase: CGFloat?
     @State private var showGallery = false
     @State private var showLevel = false
 
@@ -239,31 +240,49 @@ struct CameraRootView: View {
 
     private var zoomCapsule: some View {
         VStack(spacing: 3) {
-            Button {
-                CameraHaptics.zoomTick()
-                withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
-                    zoomRingExpanded.toggle()
-                }
-            } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: zoomRingExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 12, weight: .semibold))
-                    Text(zoomLabel(camera.displayZoom))
-                        .font(.system(size: 16, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                }
-                .foregroundStyle(.black)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 9)
-                .background(Capsule().fill(.yellow))
+            HStack(spacing: 7) {
+                Image(systemName: zoomRingExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 12, weight: .semibold))
+                Text(zoomLabel(camera.displayZoom))
+                    .font(.system(size: 16, weight: .bold, design: .rounded))
+                    .monospacedDigit()
             }
-            .buttonStyle(.plain)
+            .foregroundStyle(.black)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 9)
+            .background(Capsule().fill(.yellow))
+            .contentShape(Capsule())
+            .gesture(zoomDrag)
+            .accessibilityLabel("变焦")
+            .accessibilityValue(zoomLabel(camera.displayZoom))
 
-            Text(zoomRingExpanded ? "在弧线上滑动变焦，再点一下收起" : "点按展开半圆轮盘，在盘上滑动变焦")
+            Text(zoomRingExpanded ? "在弧线上滑动，松手收起" : "按住胶囊上下滑动，展开半圆轮盘变焦")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
         .frame(height: 62)
+    }
+
+    /// 按住即展开半圆轮盘，位移直接映射成对数倍率，松手收起。
+    private var zoomDrag: some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                if !zoomRingExpanded {
+                    CameraHaptics.zoomTick()
+                    withAnimation(.easeOut(duration: 0.16)) { zoomRingExpanded = true }
+                }
+                if zoomDragBase == nil { zoomDragBase = camera.displayZoom }
+                guard let base = zoomDragBase else { return }
+                // 上推/右推放大，下推/左推缩小；300pt 走完 0.5×–300× 的全量程。
+                let progress = Double(value.translation.width - value.translation.height) / 300
+                let span = log(Double(CameraZoomMapping.maximumDisplayZoom) / 0.5)
+                let target = base * CGFloat(exp(progress * span))
+                camera.setZoom(target)
+            }
+            .onEnded { _ in
+                zoomDragBase = nil
+                withAnimation(.easeOut(duration: 0.16)) { zoomRingExpanded = false }
+            }
     }
 
     private var previewCaption: String {
