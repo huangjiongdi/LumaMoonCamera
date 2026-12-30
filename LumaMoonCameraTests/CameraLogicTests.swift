@@ -1,12 +1,18 @@
 import XCTest
 import CoreGraphics
+import ImageIO
 @testable import LumaMoonCamera
 
 final class CameraLogicTests: XCTestCase {
-    func testModelCatalogContainsTenUniqueModels() {
-        XCTAssertEqual(SuperResolutionModelDefinition.all.count, 10)
-        XCTAssertEqual(Set(SuperResolutionModelDefinition.all.map(\.id)).count, 10)
+    func testModelCatalogContainsTwentyUniqueModelsWithModeLimits() {
+        XCTAssertEqual(SuperResolutionModelDefinition.all.count, 20)
+        XCTAssertEqual(Set(SuperResolutionModelDefinition.all.map(\.id)).count, 20)
+        XCTAssertEqual(CaptureMode.photo.models.count, 20)
+        XCTAssertEqual(CaptureMode.superPixel.models.count, 10)
+        XCTAssertEqual(CaptureMode.moon.models.count, 10)
         XCTAssertTrue(SuperResolutionModelDefinition.default.displayName.contains("Compact"))
+        XCTAssertTrue(CaptureMode.moon.defaultModel.isGenerative)
+        XCTAssertTrue(CaptureMode.moon.models.contains(where: { !$0.isGenerative }))
     }
 
     func testResolutionChoices() {
@@ -56,6 +62,22 @@ final class CameraLogicTests: XCTestCase {
         try assertColorBlocks(fixture: fixture, result: result, columns: 6, rows: 5, accuracy: 72)
     }
 
+    func testDefaultModelProcessesExtremeTwoHundredTimesCropWhenAvailable() throws {
+        let definition = SuperResolutionModelDefinition.default
+        guard Bundle.main.url(forResource: definition.id, withExtension: "mlmodelc") != nil else {
+            throw XCTSkip("Core ML resources are supplied only in the model-enabled package test")
+        }
+        let fixture = makeColorBlockFixture(width: 24, height: 18, columns: 4, rows: 5)
+        let result = try SuperResolutionEngine().process(
+            fixture,
+            resolution: .mp12,
+            model: definition,
+            tuning: CaptureTuning(),
+            progress: { _ in }
+        )
+        try assertColorBlocks(fixture: fixture, result: result, columns: 4, rows: 5, accuracy: 100)
+    }
+
     func testFallbackPipelinePreservesTinyHighZoomCrop() throws {
         let fixture = makeColorBlockFixture(width: 53, height: 71, columns: 4, rows: 5)
         let result = try SuperResolutionEngine().fallbackProcess(fixture, resolution: .mp12, tuning: CaptureTuning())
@@ -69,7 +91,7 @@ final class CameraLogicTests: XCTestCase {
         if available.isEmpty {
             throw XCTSkip("Core ML resources are supplied only in the model-enabled package test")
         }
-        XCTAssertEqual(available.count, 10)
+        XCTAssertEqual(available.count, 20)
         let fixture = makeColorBlockFixture(width: 53, height: 71, columns: 4, rows: 5)
         for definition in SuperResolutionModelDefinition.all {
             do {
@@ -110,7 +132,7 @@ final class CameraLogicTests: XCTestCase {
         if available.isEmpty {
             throw XCTSkip("Core ML resources are supplied only in the model-enabled package test")
         }
-        XCTAssertEqual(available.count, 10)
+        XCTAssertEqual(available.count, 20)
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
         let context = CGContext(data: nil, width: 128, height: 128, bitsPerComponent: 8, bytesPerRow: 128 * 4, space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         context.setFillColor(red: 0.25, green: 0.45, blue: 0.65, alpha: 1)
@@ -161,11 +183,28 @@ final class CameraLogicTests: XCTestCase {
         XCTAssertEqual(tiny.height, 71)
     }
 
-    func testHalfZoomRestoresNativeOneWithoutPreviewCrop() {
-        let half = CameraZoomMapping.plan(requested: 0.5, virtualMultiplier: 2, maximumNative: 10)
-        XCTAssertEqual(half, CameraZoomPlan(nativeFactor: 1, extraCrop: 1))
-        let high = CameraZoomMapping.plan(requested: 200, virtualMultiplier: 2, maximumNative: 10)
-        XCTAssertEqual(high, CameraZoomPlan(nativeFactor: 10, extraCrop: 40))
+    func testZoomMappingUsesDirectVirtualNativeFactorsAndFiveTimesCropBase() {
+        let half = CameraZoomMapping.plan(requested: 0.5, mode: .photo, maximumNative: 25)
+        XCTAssertEqual(half, CameraZoomPlan(nativeFactor: 0.5, extraCrop: 1))
+        let one = CameraZoomMapping.plan(requested: 1, mode: .photo, maximumNative: 25)
+        XCTAssertEqual(one, CameraZoomPlan(nativeFactor: 1, extraCrop: 1))
+        let high = CameraZoomMapping.plan(requested: 200, mode: .photo, maximumNative: 25)
+        XCTAssertEqual(high, CameraZoomPlan(nativeFactor: 5, extraCrop: 40))
+        let moon = CameraZoomMapping.plan(requested: 200, mode: .moon, maximumNative: 25)
+        XCTAssertEqual(moon, CameraZoomPlan(nativeFactor: 5, extraCrop: 1))
+    }
+
+    func testSuperPixelSnapsToNativeLensesWithoutSoftwareCrop() {
+        XCTAssertEqual(CameraZoomMapping.nearestNativeZoom(to: 0.8), 1)
+        XCTAssertEqual(CameraZoomMapping.nearestNativeZoom(to: 4.9), 5)
+        for requested in [0.5, 1, 5] as [CGFloat] {
+            let plan = CameraZoomMapping.plan(requested: requested, mode: .superPixel, maximumNative: 25)
+            XCTAssertEqual(plan.nativeFactor, requested)
+            XCTAssertEqual(plan.extraCrop, 1)
+        }
+        let rejectedDigital = CameraZoomMapping.plan(requested: 3, mode: .superPixel, maximumNative: 25)
+        XCTAssertEqual(rejectedDigital.extraCrop, 1)
+        XCTAssertTrue([0.5, 1, 5].contains(rejectedDigital.nativeFactor))
     }
 
     func testZoomRequestsCoalesceToLatestHalfValue() {
@@ -181,9 +220,76 @@ final class CameraLogicTests: XCTestCase {
         XCTAssertNil(state.next())
     }
 
-    func testMoonUsesIndependentNonGenerativeModel() {
-        XCTAssertEqual(SuperResolutionModelDefinition.moonModel.id, "RealESRNet_x4plus")
-        XCTAssertNotEqual(SuperResolutionModelDefinition.moonModel.id, SuperResolutionModelDefinition.default.id)
+    func testFallbackPipelinePreservesExtremeTwoHundredTimesCrop() throws {
+        let fixture = makeColorBlockFixture(width: 24, height: 18, columns: 4, rows: 5)
+        let result = try SuperResolutionEngine().fallbackProcess(fixture, resolution: .mp12, tuning: CaptureTuning())
+        try assertColorBlocks(fixture: fixture, result: result, columns: 4, rows: 5)
+    }
+
+    func testProcessingPreservesCaptureExifAndWritesProcessingTrace() async throws {
+        let context = CGContext(
+            data: nil, width: 640, height: 480, bitsPerComponent: 8, bytesPerRow: 640 * 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        context.setFillColor(red: 0.3, green: 0.4, blue: 0.5, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 640, height: 480))
+        let fixture = context.makeImage()!
+        let input = NSMutableData()
+        let inputDestination = CGImageDestinationCreateWithData(input, "public.jpeg" as CFString, 1, nil)!
+        CGImageDestinationAddImage(inputDestination, fixture, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(inputDestination))
+
+        let sourceMetadata: [String: Any] = [
+            kCGImagePropertyTIFFDictionary as String: [
+                kCGImagePropertyTIFFMake as String: "Apple",
+                kCGImagePropertyTIFFModel as String: "iPhone 16 Pro Max"
+            ],
+            kCGImagePropertyExifDictionary as String: [
+                kCGImagePropertyExifExposureTime as String: 1.0 / 120.0,
+                kCGImagePropertyExifFNumber as String: 1.78,
+                kCGImagePropertyExifISOSpeedRatings as String: [100],
+                kCGImagePropertyExifDateTimeOriginal as String: "2026:12:30 12:00:00"
+            ],
+            kCGImagePropertyExifAuxDictionary as String: [
+                kCGImagePropertyExifAuxLensModel as String: "iPhone 16 Pro Max back triple camera"
+            ]
+        ]
+        var tuning = CaptureTuning()
+        tuning.jpegInsteadOfHEIF = true
+        let options = ProcessingOptions(
+            mode: .photo,
+            resolution: .mp12,
+            model: .default,
+            tuning: tuning,
+            extraDigitalCrop: 40,
+            displayZoom: 200,
+            nativeZoom: 5,
+            frameCount: 1,
+            sourceMetadata: sourceMetadata
+        )
+        let result = try await PhotoProcessor().process(images: [input as Data], options: options, progress: { _ in })
+        guard let source = CGImageSourceCreateWithData(result.data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
+              let output = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            return XCTFail("Encoded photo or metadata is unreadable")
+        }
+        let tiff = properties[kCGImagePropertyTIFFDictionary as String] as? [String: Any]
+        let exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any]
+        let exifAux = properties[kCGImagePropertyExifAuxDictionary as String] as? [String: Any]
+        XCTAssertEqual(tiff?[kCGImagePropertyTIFFMake as String] as? String, "Apple")
+        XCTAssertEqual(tiff?[kCGImagePropertyTIFFModel as String] as? String, "iPhone 16 Pro Max")
+        XCTAssertEqual(exifAux?[kCGImagePropertyExifAuxLensModel as String] as? String, "iPhone 16 Pro Max back triple camera")
+        XCTAssertEqual((exif?[kCGImagePropertyExifExposureTime as String] as? NSNumber)?.doubleValue ?? 0, 1.0 / 120.0, accuracy: 0.00001)
+        XCTAssertEqual((exif?[kCGImagePropertyExifPixelXDimension as String] as? NSNumber)?.intValue, output.width)
+        XCTAssertEqual((exif?[kCGImagePropertyExifPixelYDimension as String] as? NSNumber)?.intValue, output.height)
+        let comment = exif?[kCGImagePropertyExifUserComment as String] as? String ?? ""
+        XCTAssertTrue(comment.contains("RealESRGAN_Compact"), comment)
+        XCTAssertTrue(comment.contains("displayZoom=200.000x"), comment)
+        XCTAssertTrue(comment.contains("nativeZoom=5.000x"), comment)
+        XCTAssertTrue(comment.contains("softwareCrop=40.000x"), comment)
+        XCTAssertTrue(comment.contains("estimated-generative"), comment)
+        XCTAssertEqual((properties[kCGImagePropertyOrientation as String] as? NSNumber)?.intValue, 1)
     }
 
     func testPhotoBackupStoreWritesDistinctRecoverableFiles() throws {
