@@ -17,7 +17,7 @@ enum CaptureMode: Int, CaseIterable, Identifiable {
 
     var zoomStops: [CGFloat] {
         switch self {
-        case .moon: return [5]
+        case .moon: return [5, 10, 20, 50, 100, 200]
         case .superPixel: return [0.5, 1, 5]
         case .photo: return [0.5, 1, 2, 5, 10, 30, 50, 100, 150, 200, 250, 300]
         }
@@ -139,6 +139,8 @@ enum CameraZoomMapping {
     /// 若以广角打头，则 1.0 = 1×，系数为 1。运行时用 deviceUnit(ultraWideIsBase:) 判定。
     static let deviceFactorPerDisplayUnit: CGFloat = 2
     static let telephotoDisplayZoom: CGFloat = 5
+    /// 月亮模式的可变范围：5× 长焦光学底座，之后全靠中心裁切，上限 200×。
+    static let moonMaximumDisplayZoom: CGFloat = 200
 
     static func deviceUnit(ultraWideIsBase: Bool) -> CGFloat {
         ultraWideIsBase ? 2 : 1
@@ -155,7 +157,7 @@ enum CameraZoomMapping {
         let clamped = min(maximumDisplayZoom, max(0.5, requested))
         let display: CGFloat
         switch mode {
-        case .moon: display = telephotoDisplayZoom
+        case .moon: display = min(moonMaximumDisplayZoom, max(telephotoDisplayZoom, clamped))
         case .superPixel: display = nearestNativeZoom(to: clamped)
         case .photo: display = clamped
         }
