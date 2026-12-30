@@ -191,7 +191,7 @@ struct CameraRootView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 12)
                 .multilineTextAlignment(.center)
-            if let backupURL = camera.lastBackupURL {
+            if let backupURL = camera.lastBackupURL, camera.statusMessage.contains("备份") {
                 ShareLink(item: backupURL) {
                     Label("导出备份", systemImage: "square.and.arrow.up")
                         .font(.caption.weight(.semibold))
