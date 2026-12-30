@@ -31,12 +31,16 @@ actor PhotoProcessor {
 
         if options.mode == .moon {
             progress(0.08)
-            guard let moon = moonProcessor.process(images: decoded) else { throw ProcessingError.invalidImage }
-            decoded = [moon.image]
-            if !moon.moonDetected {
-                warning = "未稳定识别月面，已保留原构图并完成增强"
-            } else if moon.framesFused > 1 {
-                warning = "已融合 \(moon.framesFused) 帧并保存月面照片"
+            let frames = Array(decoded.prefix(3))
+            if let moon = moonProcessor.process(images: frames) {
+                decoded = [moon.image]
+                if !moon.moonDetected {
+                    warning = "未稳定识别月面，已保留原构图并完成增强"
+                } else if moon.framesFused > 1 {
+                    warning = "已融合 \(moon.framesFused) 帧并保存月面照片"
+                }
+            } else {
+                warning = "月面融合失败，已用单帧继续处理"
             }
         }
         guard var source = decoded.first else { throw ProcessingError.invalidImage }
@@ -75,11 +79,24 @@ actor PhotoProcessor {
         }
 
         progress(0.92)
-        let encoded = try encode(output, jpeg: options.tuning.jpegInsteadOfHEIF, options: options, usedModel: didUseModel)
+        var finalImage = output
+        if options.resolution.pixelCount > output.width * output.height {
+            progress(0.93)
+            if let upscaled = try? resample(output, pixelCount: options.resolution.pixelCount) {
+                finalImage = upscaled
+                let srPixels = Double(output.width * output.height) / 1_000_000
+                warning = [warning, String(format: "%.0fMP 输出由 %.0fMP 超分母版上采样得到", Double(options.resolution.pixelCount) / 1_000_000, srPixels)]
+                    .compactMap { $0 }.joined(separator: "；")
+            } else {
+                warning = [warning, "内存不足，已保存 \(Int(Double(output.width * output.height) / 1_000_000))MP 超分母版"]
+                    .compactMap { $0 }.joined(separator: "；")
+            }
+        }
+        let encoded = try encode(finalImage, jpeg: options.tuning.jpegInsteadOfHEIF, options: options, usedModel: didUseModel)
         if encoded.usedJPEGFallback && !options.tuning.jpegInsteadOfHEIF {
             warning = [warning, "HEIF 编码不可用，已改用 JPEG 保存"].compactMap { $0 }.joined(separator: "；")
         }
-        let thumbnail = makeThumbnail(output)
+        let thumbnail = makeThumbnail(finalImage)
         progress(1)
         return ProcessedPhoto(
             data: encoded.data,
@@ -95,6 +112,22 @@ actor PhotoProcessor {
     }
 
     private func decode(_ data: Data, maximumDimension: CGFloat? = nil) throws -> CGImage {
+        if let maximumDimension {
+            // Downsample while decoding. Rasterising a full 48 MP capture and then shrinking it
+            // peaks at several hundred MB per frame and is what killed the moon mode.
+            let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
+            if let source {
+                let options: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceShouldCacheImmediately: true,
+                    kCGImageSourceThumbnailMaxPixelSize: Int(maximumDimension)
+                ]
+                if let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                    return thumbnail
+                }
+            }
+        }
         guard let image = CIImage(data: data, options: [.applyOrientationProperty: true]) else { throw ProcessingError.invalidImage }
         let extent = image.extent.integral
         guard let output = context.createCGImage(image, from: extent, format: .RGBA8, colorSpace: colorSpace) else { throw ProcessingError.invalidImage }
@@ -114,8 +147,31 @@ actor PhotoProcessor {
         return output
     }
 
-    private func centerCrop(_ image: CGImage, factor: CGFloat) throws -> CGImage {
-        let width = CGFloat(image.width) / factor
+    /// Resamples a rendered super-resolution master up to the requested pixel count.
+    /// Returns nil instead of trapping when the target canvas is too large for memory.
+    private func resample(_ image: CGImage, pixelCount: Int) throws -> CGImage? {
+        let aspect = Double(image.width) / Double(image.height)
+        let width = Int((Double(pixelCount) * aspect).squareRoot().rounded()) & ~1
+        let height = max(2, Int((Double(width) / aspect).rounded()) & ~1)
+        guard width <= 16_384, height <= 16_384 else { return nil }
+        let byteCount = width * height * 4
+        let budget = Int(ProcessInfo.processInfo.physicalMemory) / 3
+        guard byteCount < budget else { return nil }
+        guard let canvas = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ) else { return nil }
+        canvas.interpolationQuality = .high
+        canvas.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return canvas.makeImage()
+    }
+
+    private func centerCrop(_ image: CGImage, factor: CGFloat) throws -> CGImage {        let width = CGFloat(image.width) / factor
         let height = CGFloat(image.height) / factor
         let rect = CGRect(x: (CGFloat(image.width) - width) / 2, y: (CGFloat(image.height) - height) / 2, width: width, height: height).integral
         guard let cropped = image.cropping(to: rect) else { throw ProcessingError.tileFailed }
@@ -167,7 +223,7 @@ actor PhotoProcessor {
             // MergeMetadata preserves the capture-time tags supplied by AVCapturePhoto.
             let xmp = CGImageMetadataCreateMutable()
             CGImageMetadataRegisterNamespaceForPrefix(xmp, "http://ns.adobe.com/exif/1.0/" as CFString, "exif" as CFString, nil)
-            if CGImageMetadataSetTagWithPath(xmp, nil, "exif:UserComment" as CFString, .text, comment as CFString) {
+            if CGImageMetadataSetValueWithPath(xmp, nil, "exif:UserComment" as CFString, comment as CFString) {
                 destinationOptions[kCGImageDestinationMetadata as String] = xmp
             }
             CGImageDestinationAddImage(destination, image, destinationOptions as CFDictionary)
