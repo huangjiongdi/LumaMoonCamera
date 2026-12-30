@@ -377,6 +377,22 @@ final class CameraLogicTests: XCTestCase {
     }
 
     private func assertColorBlocks(fixture: CGImage, result: CGImage, columns: Int, rows: Int, accuracy: Int = 12, label: String = "") throws {
+        // Compare on a fixture-sized raster: sampling a single pixel of a heavily upscaled image
+        // can land on the ringing between two blocks instead of the block itself.
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+        let reduced = CGContext(
+            data: nil,
+            width: fixture.width,
+            height: fixture.height,
+            bitsPerComponent: 8,
+            bytesPerRow: fixture.width * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        reduced.interpolationQuality = .high
+        reduced.draw(result, in: CGRect(x: 0, y: 0, width: fixture.width, height: fixture.height))
+        guard let comparable = reduced.makeImage() else { throw ProcessingError.invalidImage }
+
         let blockWidth = CGFloat(fixture.width) / CGFloat(columns)
         let blockHeight = CGFloat(fixture.height) / CGFloat(rows)
         for row in 0..<rows {
@@ -384,9 +400,9 @@ final class CameraLogicTests: XCTestCase {
                 let sourceX = (CGFloat(column) + 0.5) * blockWidth
                 let sourceY = (CGFloat(row) + 0.5) * blockHeight
                 let expected = try samplePixel(image: fixture, x: Int(sourceX), y: Int(sourceY))
-                let x = min(result.width - 1, Int(sourceX / CGFloat(fixture.width) * CGFloat(result.width)))
-                let y = min(result.height - 1, Int(sourceY / CGFloat(fixture.height) * CGFloat(result.height)))
-                let pixel = try samplePixel(image: result, x: x, y: y)
+                let x = min(comparable.width - 1, Int(sourceX))
+                let y = min(comparable.height - 1, Int(sourceY))
+                let pixel = try samplePixel(image: comparable, x: x, y: y)
                 XCTAssertEqual(Int(pixel[0]), Int(expected[0]), accuracy: accuracy, "\(label) red at block \(column),\(row)")
                 XCTAssertEqual(Int(pixel[1]), Int(expected[1]), accuracy: accuracy, "\(label) green at block \(column),\(row)")
                 XCTAssertEqual(Int(pixel[2]), Int(expected[2]), accuracy: accuracy, "\(label) blue at block \(column),\(row)")
