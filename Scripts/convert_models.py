@@ -137,7 +137,7 @@ def convert(spec: dict) -> dict:
     destination = OUTPUT / f"{spec['id']}.mlpackage"
     checkpoint = CACHE / f"{spec['id']}.pth"
     sha256 = download(spec["url"], checkpoint)
-    precision_name = "float32" if spec["id"] in {"SwinIR_Real_x2", "SwinIR_Real_x4_GAN", "SwinIR_Real_x4_PSNR"} else "float16"
+    precision_name = "float32" if spec["id"] in {"SwinIR_Real_x2", "SwinIR_Real_x4_GAN", "SwinIR_Real_x4_PSNR", "SwinIR_Classical_x4"} else "float16"
     if destination.exists():
         print(f"Using cached {destination.name}", flush=True)
         return {**spec, "sha256": sha256, "precision": precision_name, "cached": True}
