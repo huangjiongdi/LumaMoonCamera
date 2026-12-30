@@ -1,20 +1,24 @@
 import SwiftUI
+import CoreMotion
 
 struct CameraRootView: View {
     @EnvironmentObject private var camera: CameraController
     @State private var showSettings = false
     @State private var showExposure = false
+    @State private var zoomRingExpanded = false
+    @State private var showGallery = false
+    @State private var showLevel = false
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
             VStack(spacing: 6) {
                 topToolbar
-                modeSelector
                 resolutionPicker
                 preview
                 statusArea
                 zoomArea
+                modeSelector
                 shutterArea
             }
             .padding(.horizontal, 10)
@@ -23,6 +27,12 @@ struct CameraRootView: View {
         .sheet(isPresented: $showSettings) {
             CameraSettingsView()
                 .environmentObject(camera)
+        }
+        .fullScreenCover(isPresented: $showGallery) {
+            GalleryView()
+        }
+        .onChange(of: camera.mode) { _ in
+            zoomRingExpanded = false
         }
     }
 
@@ -41,6 +51,10 @@ struct CameraRootView: View {
             Button { camera.showGrid.toggle() } label: {
                 Image(systemName: "grid").foregroundStyle(camera.showGrid ? .yellow : .white)
             }
+            Button { showLevel.toggle() } label: {
+                Image(systemName: "level").foregroundStyle(showLevel ? .yellow : .white)
+            }
+            .accessibilityLabel("水平仪")
             Menu {
                 ForEach([0, 2, 5, 10], id: \.self) { seconds in
                     Button(seconds == 0 ? "关闭" : "\(seconds) 秒") { camera.timerSeconds = seconds }
@@ -115,6 +129,11 @@ struct CameraRootView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 15))
                     .allowsHitTesting(false)
             }
+            if showLevel {
+                LevelOverlay()
+                    .aspectRatio(3 / 4, contentMode: .fit)
+                    .allowsHitTesting(false)
+            }
             if showExposure {
                 VStack {
                     Text("曝光补偿").font(.caption2)
@@ -143,7 +162,7 @@ struct CameraRootView: View {
                 .background(.black.opacity(0.86))
             }
             if camera.mode == .moon {
-                Text("对准月亮 · 保持手机稳定 · 自动拍摄 3 帧")
+                Text("5× 长焦 · 3 帧融合 · 生成纹理由模型推测")
                     .font(.caption)
                     .padding(7)
                     .background(.black.opacity(0.55), in: Capsule())
@@ -151,6 +170,14 @@ struct CameraRootView: View {
                     .padding(.top, 14)
                     .allowsHitTesting(false)
             }
+            Text(camera.activeLensDescription + (camera.extraDigitalCrop > 1.001 ? " · 裁切 \(String(format: "%.1f", camera.extraDigitalCrop))×" : ""))
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(camera.nativeLensConfirmed ? .white : .yellow)
+                .padding(6)
+                .background(.black.opacity(0.5), in: Capsule())
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                .padding(.bottom, 10)
+                .allowsHitTesting(false)
         }
         .frame(maxHeight: .infinity)
     }
@@ -185,14 +212,65 @@ struct CameraRootView: View {
 
     @ViewBuilder
     private var zoomArea: some View {
-        if camera.mode == .superPixel {
-            Label("主摄 1× 固定 · 48MP 采集", systemImage: "camera.metering.center.weighted")
+        if camera.mode == .moon {
+            Label("5× 原生长焦锁定 · 月亮专用处理", systemImage: "moon.stars.fill")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.yellow)
-                .frame(height: 142)
+                .frame(height: 62)
+        } else if zoomRingExpanded {
+            ZoomRingView(
+                zoom: Binding(get: { camera.displayZoom }, set: { camera.setZoom($0) }),
+                stops: camera.mode.zoomStops,
+                snapToStops: camera.mode == .superPixel,
+                onDragStateChanged: { active in
+                    if !active {
+                        withAnimation(.easeOut(duration: 0.16)) { zoomRingExpanded = false }
+                    }
+                }
+            )
         } else {
-            ZoomRingView(zoom: Binding(get: { camera.displayZoom }, set: { camera.setZoom($0) }))
+            VStack(spacing: 5) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(capsuleZoomValues, id: \.self) { value in
+                            Button { camera.setZoom(value) } label: {
+                                Text(zoomLabel(value))
+                                    .font(.system(size: 14, weight: isCurrentZoom(value) ? .bold : .medium, design: .rounded))
+                                    .foregroundStyle(isCurrentZoom(value) ? .black : .white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .background(Capsule().fill(isCurrentZoom(value) ? .yellow : .white.opacity(0.1)))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                }
+                Text("长按变焦胶囊展开半圆轮盘")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(height: 62)
+            .contentShape(Rectangle())
+            .onLongPressGesture(minimumDuration: 0.35) {
+                CameraHaptics.zoomTick()
+                withAnimation(.easeOut(duration: 0.16)) { zoomRingExpanded = true }
+            }
         }
+    }
+
+    private var capsuleZoomValues: [CGFloat] {
+        let stops = camera.mode.zoomStops
+        if stops.contains(where: { abs(log($0 / camera.displayZoom)) < 0.01 }) { return stops }
+        return (stops + [camera.displayZoom]).sorted()
+    }
+
+    private func isCurrentZoom(_ value: CGFloat) -> Bool {
+        abs(log(value / camera.displayZoom)) < 0.01
+    }
+
+    private func zoomLabel(_ value: CGFloat) -> String {
+        value < 10 ? String(format: "%.1f×", value) : String(format: "%.0f×", value)
     }
 
     private var shutterArea: some View {
@@ -211,6 +289,8 @@ struct CameraRootView: View {
             .background(Color.white.opacity(0.08))
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+            .onTapGesture { showGallery = true }
 
             Button(action: camera.capturePhoto) {
                 ZStack {
@@ -226,7 +306,7 @@ struct CameraRootView: View {
             Button { showSettings = true } label: {
                 VStack(spacing: 3) {
                     Image(systemName: "brain.head.profile")
-                    Text(camera.mode == .moon ? SuperResolutionModelDefinition.moonModel.displayName : camera.selectedModel.displayName)
+                    Text(camera.selectedModel.displayName)
                         .font(.system(size: 8))
                         .lineLimit(1)
                 }
@@ -265,6 +345,45 @@ private struct GridOverlay: View {
                 }
             }
             .stroke(Color.white.opacity(0.28), lineWidth: 0.5)
+        }
+    }
+}
+
+private final class DeviceRollReader: ObservableObject {
+    @Published var roll: Double = 0
+    private let manager = CMMotionManager()
+
+    init() {
+        guard manager.isDeviceMotionAvailable else { return }
+        manager.deviceMotionUpdateInterval = 1.0 / 30.0
+        manager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
+            guard let self, let attitude = motion?.attitude else { return }
+            self.roll = attitude.roll
+        }
+    }
+
+    deinit { manager.stopDeviceMotionUpdates() }
+}
+
+private struct LevelOverlay: View {
+    @StateObject private var reader = DeviceRollReader()
+
+    var body: some View {
+        GeometryReader { geometry in
+            let center = CGPoint(x: geometry.size.width / 2, y: geometry.size.height / 2)
+            let width = geometry.size.width * 0.42
+            let level = abs(reader.roll) < 0.012
+            ZStack {
+                Rectangle()
+                    .fill(level ? Color.yellow : Color.white.opacity(0.75))
+                    .frame(width: width, height: 1.2)
+                    .rotationEffect(.radians(reader.roll))
+                    .position(center)
+                Rectangle()
+                    .fill(Color.white.opacity(0.4))
+                    .frame(width: 1, height: 12)
+                    .position(center)
+            }
         }
     }
 }
