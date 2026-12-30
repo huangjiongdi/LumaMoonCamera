@@ -192,8 +192,23 @@ final class GalleryViewModel: ObservableObject {
                     }
                 }
                 progress = 1
+                // 处理完的成片直接写进系统相册，不用再回主界面二次导出。
+                let data = (try? Data(contentsOf: url)) ?? Data()
+                var saveNote = ""
+                if !data.isEmpty {
+                    do {
+                        let outcome = try await PhotoLibrarySaver.save(data: data)
+                        if let warning = outcome.warning {
+                            saveNote = "；\(warning)"
+                        } else {
+                            saveNote = "；已存入系统相册"
+                        }
+                    } catch {
+                        saveNote = "；系统相册写入失败：\(error.localizedDescription)"
+                    }
+                }
                 isProcessing = false
-                message = "已保存：\(enhancement.rawValue)"
+                message = "已保存：\(enhancement.rawValue)\(saveNote)"
                 reload()
                 if let index = items.firstIndex(where: { $0.url == url }) { selection = index }
             } catch {
