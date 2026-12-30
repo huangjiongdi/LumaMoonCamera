@@ -201,8 +201,8 @@ actor PhotoProcessor {
         let source = CIImage(cgImage: image)
         let denoised = CIFilter(name: "CINoiseReduction", parameters: [
             kCIInputImageKey: source,
-            kCIInputNoiseLevelKey: 0.02 + 0.06 * amount,
-            kCIInputSharpnessKey: 0.35
+            "inputNoiseLevel": 0.02 + 0.06 * amount,
+            "inputSharpness": 0.35
         ])?.outputImage ?? source
         guard let output = context.createCGImage(denoised, from: source.extent) else { return image }
         return output
