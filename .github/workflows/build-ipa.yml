@@ -149,12 +149,21 @@ jobs:
         run: |
           set -o pipefail
           # 镜像里的 iOS runtime 版本会变，按 simctl 里真实存在的设备名挑一台 iPhone 模拟器。
+          # grep 抓不到时不能直接让 set -e 掐死整个 job（上一次就是 8 秒 exit 1、没有任何输出），
+          # 这里给每条取值命令补 `|| true`，再用 simctl 兜底。
           DEST_ID=$(xcodebuild -project LumaMoonCamera.xcodeproj -scheme LumaMoonCamera -showdestinations 2>&1 \
-            | grep -m1 -oE "id:[0-9A-Fa-f-]{36}" | head -1 | cut -d: -f2)
-          echo "simulator id: $DEST_ID"
+            | grep -m1 -oE "id:[0-9A-Fa-f-]{36}" | head -1 | cut -d: -f2 || true)
+          echo "simulator id from xcodebuild: ${DEST_ID:-<empty>}"
+          if [ -z "$DEST_ID" ]; then
+            echo "falling back to simctl list devices available"
+            DEST_ID=$(xcrun simctl list devices available 2>/dev/null \
+              | grep -E "iPhone" | grep -oE "[0-9A-Fa-f]{8}-([0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}" | head -1 || true)
+            echo "simulator id from simctl: ${DEST_ID:-<empty>}"
+          fi
           if [ -z "$DEST_ID" ]; then
             echo "no usable simulator destination; raw list follows:"
-            xcodebuild -project LumaMoonCamera.xcodeproj -scheme LumaMoonCamera -showdestinations 2>&1 | head -30
+            xcodebuild -project LumaMoonCamera.xcodeproj -scheme LumaMoonCamera -showdestinations 2>&1 | head -30 || true
+            xcrun simctl list devices available 2>&1 | head -40 || true
             exit 1
           fi
           xcodebuild test \
