@@ -51,7 +51,7 @@ enum GalleryPipeline {
             working = try suppressReflections(cg, strength: strength, context: context)
             progress(0.9)
         case .resuper:
-            if let option, let definition = SuperResolutionModelDefinition.all.first(where: { $0.id == option.id }) {
+            if let option, let definition = SuperResolutionModelDefinition.all.first(where: { $0.baseID == option.id }) {
                 let engine = SuperResolutionEngine()
                 working = try engine.process(
                     cg,
@@ -61,7 +61,7 @@ enum GalleryPipeline {
                 ) { value in progress(0.05 + value * 0.85) }
             }
         case .macro:
-            if let option, let definition = SuperResolutionModelDefinition.all.first(where: { $0.id == option.id }) {
+            if let option, let definition = SuperResolutionModelDefinition.all.first(where: { $0.baseID == option.id }) {
                 let engine = SuperResolutionEngine()
                 let upscaled = try engine.process(
                     cg,
