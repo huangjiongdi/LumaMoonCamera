@@ -275,12 +275,83 @@ struct CaptureTuning: Equatable, Codable {
     var detailLevel: Double = 0.55
     /// 模型进度 · 处理程度：控制工作画布预算与分块密度，越高越吃时间。
     var effortLevel: Double = 0.5
+    /// 边缘锐化（棱角）：小半径、较高强度的轮廓增强，超分之前就跑，专门让边缘"有棱有角"。
+    var edgeSharpenLevel: Double = 0.62
+    /// 超长焦加强：5× 以上自动叠一档降噪 + 边缘锐化，专治超长焦那层糊。
+    var highZoomEdgeBoost = true
     /// 锐化去噪：先降噪 → 超分 → 锐化 → 高保真重采样，真的走两段，不是开关摆设。
     var sharpDenoiseEnabled = true
     /// 高倍率电子防抖：30× 以上自动多帧对齐融合，抵消手持抖动。
     var highZoomEISEnabled = true
     /// 实时 AI 超清望远：30× 以上预览框上方胶囊，可随时开关。
     var realtimeSuperResEnabled = true
+}
+
+extension CaptureTuning {
+    enum CodingKeys: String, CodingKey {
+        case exposureBias, manualExposureEnabled, iso, shutterSeconds
+        case whiteBalanceKelvin, manualWhiteBalanceEnabled, focusPosition, manualFocusEnabled
+        case sharpening, noiseReduction, jpegInsteadOfHEIF
+        case detailLevel, effortLevel, edgeSharpenLevel, highZoomEdgeBoost
+        case sharpDenoiseEnabled, highZoomEISEnabled, realtimeSuperResEnabled
+    }
+
+    /// 兼容旧版本落盘的设置：缺字段（比如 v2.2 新加的边缘锐化）不抛错，按默认值补齐，
+    /// 这样升级安装时「记忆模式」里其他参数不会被一起清掉。
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let base = CaptureTuning()
+        func number(_ key: CodingKeys, _ fallback: Double) -> Double {
+            ((try? container.decodeIfPresent(Double.self, forKey: key)) ?? nil) ?? fallback
+        }
+        func float(_ key: CodingKeys, _ fallback: Float) -> Float {
+            ((try? container.decodeIfPresent(Float.self, forKey: key)) ?? nil) ?? fallback
+        }
+        func flag(_ key: CodingKeys, _ fallback: Bool) -> Bool {
+            ((try? container.decodeIfPresent(Bool.self, forKey: key)) ?? nil) ?? fallback
+        }
+        self = CaptureTuning()
+        exposureBias = float(.exposureBias, base.exposureBias)
+        manualExposureEnabled = flag(.manualExposureEnabled, base.manualExposureEnabled)
+        iso = float(.iso, base.iso)
+        shutterSeconds = number(.shutterSeconds, base.shutterSeconds)
+        whiteBalanceKelvin = float(.whiteBalanceKelvin, base.whiteBalanceKelvin)
+        manualWhiteBalanceEnabled = flag(.manualWhiteBalanceEnabled, base.manualWhiteBalanceEnabled)
+        focusPosition = float(.focusPosition, base.focusPosition)
+        manualFocusEnabled = flag(.manualFocusEnabled, base.manualFocusEnabled)
+        sharpening = number(.sharpening, base.sharpening)
+        noiseReduction = number(.noiseReduction, base.noiseReduction)
+        jpegInsteadOfHEIF = flag(.jpegInsteadOfHEIF, base.jpegInsteadOfHEIF)
+        detailLevel = number(.detailLevel, base.detailLevel)
+        effortLevel = number(.effortLevel, base.effortLevel)
+        edgeSharpenLevel = number(.edgeSharpenLevel, base.edgeSharpenLevel)
+        highZoomEdgeBoost = flag(.highZoomEdgeBoost, base.highZoomEdgeBoost)
+        sharpDenoiseEnabled = flag(.sharpDenoiseEnabled, base.sharpDenoiseEnabled)
+        highZoomEISEnabled = flag(.highZoomEISEnabled, base.highZoomEISEnabled)
+        realtimeSuperResEnabled = flag(.realtimeSuperResEnabled, base.realtimeSuperResEnabled)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(exposureBias, forKey: .exposureBias)
+        try container.encode(manualExposureEnabled, forKey: .manualExposureEnabled)
+        try container.encode(iso, forKey: .iso)
+        try container.encode(shutterSeconds, forKey: .shutterSeconds)
+        try container.encode(whiteBalanceKelvin, forKey: .whiteBalanceKelvin)
+        try container.encode(manualWhiteBalanceEnabled, forKey: .manualWhiteBalanceEnabled)
+        try container.encode(focusPosition, forKey: .focusPosition)
+        try container.encode(manualFocusEnabled, forKey: .manualFocusEnabled)
+        try container.encode(sharpening, forKey: .sharpening)
+        try container.encode(noiseReduction, forKey: .noiseReduction)
+        try container.encode(jpegInsteadOfHEIF, forKey: .jpegInsteadOfHEIF)
+        try container.encode(detailLevel, forKey: .detailLevel)
+        try container.encode(effortLevel, forKey: .effortLevel)
+        try container.encode(edgeSharpenLevel, forKey: .edgeSharpenLevel)
+        try container.encode(highZoomEdgeBoost, forKey: .highZoomEdgeBoost)
+        try container.encode(sharpDenoiseEnabled, forKey: .sharpDenoiseEnabled)
+        try container.encode(highZoomEISEnabled, forKey: .highZoomEISEnabled)
+        try container.encode(realtimeSuperResEnabled, forKey: .realtimeSuperResEnabled)
+    }
 }
 
 /// 由两个滑块推导出的真实处理参数。纯值类型，便于单元测试。
@@ -303,34 +374,36 @@ struct ProcessingEffort: Equatable {
     static func make(tuning: CaptureTuning, displayZoom: CGFloat) -> ProcessingEffort {
         let detail = max(0, min(1, tuning.detailLevel))
         let effort = max(0, min(1, tuning.effortLevel))
+        let edge = max(0, min(1, tuning.edgeSharpenLevel))
         let overlap = Int((6 + detail * 18 + effort * 6).rounded())
         let budgetScale = 0.65 + effort * 0.75
-        // 高倍率把锐化增益压下来：数字变焦的输入本来就软，硬锐化只会把噪点描成涂抹感。
-        let zoomPenalty = displayZoom >= 5 ? 0.72 : 1
-        let gain = (0.18 + detail * 0.62) * zoomPenalty
+        // v2.2：超长焦不再压低锐化，而是"先降噪、再出棱角、最后超分"。
+        // 边缘强度单独一条滑杆，高倍率再叠一档加强，但半径始终很小，避免大半径光晕把边缘泡软。
+        let boost = tuning.highZoomEdgeBoost && displayZoom >= 5 ? 1.12 : 1
+        let gain = (0.15 + detail * 0.5 + edge * 0.35) * boost
         return ProcessingEffort(
             overlap: max(4, min(32, overlap)),
             budgetScale: budgetScale,
-            sharpenGain: min(0.7, gain),
+            sharpenGain: min(0.78, gain),
             dualStageSharpen: detail > 0.55 && displayZoom < 5,
             highZoomPolish: displayZoom >= 30,
-            detailMix: displayZoom >= 10 ? 0.34 : (displayZoom >= 5 ? 0.28 : 0.16))
+            detailMix: displayZoom >= 10 ? 0.3 : (displayZoom >= 5 ? 0.26 : 0.16))
     }
 
     var summaryLine: String {
-        String(format: "重叠 %dpx · 画布预算 ×%.2f · 锐化 %d%% · 细节回注 %d%%%@",
+        String(format: "重叠 %dpx · 画布 ×%.2f · 边缘锐化 %d%% · 细节回注 %d%%%@",
                overlap, budgetScale, Int(sharpenGain * 100), Int(detailMix * 100),
                highZoomPolish ? " · 高倍率精修" : "")
     }
 
-    /// 把模型条目的预设叠到用户滑杆推导出的参数上：预设是下限/上限，滑杆仍能在其基础上加减，
-    /// 所以「精细预设」真的会比「快速预设」多跑约 40% 的分块与小半径锐化。
+    /// 把模型条目的预设叠到用户滑杆推导出的参数上：预设是下限/上限，滑杆仍能在其基础上加减。
+    /// v2.2 起「精细预设」不再关掉边缘锐化，只调分块密度与细节回注强度——关掉锐化正是糊的来源。
     func adjusted(for preset: EffortPreset) -> ProcessingEffort {
         ProcessingEffort(
             overlap: min(32, max(4, Int((Double(overlap) * preset.overlapMultiplier).rounded()))),
             budgetScale: budgetScale * preset.budgetMultiplier,
-            sharpenGain: min(0.72, max(0.05, sharpenGain + preset.sharpenOffset)),
-            dualStageSharpen: preset == .fine ? dualStageSharpen : false,
+            sharpenGain: min(0.8, max(0.35, sharpenGain + preset.sharpenOffset)),
+            dualStageSharpen: dualStageSharpen,
             highZoomPolish: highZoomPolish,
             detailMix: detailMix)
     }
