@@ -48,7 +48,7 @@ final class SuperResolutionEngine {
         _ source: CGImage,
         resolution: OutputResolution,
         tuning: CaptureTuning,
-        effort: ProcessingEffort
+        effort: ProcessingEffort = ProcessingEffort.make(tuning: CaptureTuning(), displayZoom: 1)
     ) throws -> CGImage {
         let rendered = try renderTiled(source: source, resolution: resolution, tuning: tuning,
                                        effort: effort, progress: { _ in }) { [self] input in
