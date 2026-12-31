@@ -44,17 +44,16 @@ jobs:
       - name: Compile and run tests
         run: |
           set -o pipefail
-          # 镜像自带的 iOS runtime 版本会变，别写死机型和 OS，直接挑一台当前可用的 iPhone 模拟器。
-          # 镜像自带的 iOS runtime 版本会变，别写死机型和 OS，从 xcodebuild 自己列出的可用 destination 里挑一台。
-          DEST_ID=$(xcodebuild -project LumaMoonCamera.xcodeproj -scheme LumaMoonCamera -showdestinations 2>/dev/null \
-            | grep -oE "platform:iOS Simulator, id:[0-9A-Fa-f-]{36}" | head -1 | sed 's/.*id://')
-          echo "simulator: $DEST_ID"
-          if [ -z "$DEST_ID" ]; then echo "镜像里没有可用的 iOS 模拟器 runtime"; exit 1; fi
+          # 镜像里的 iOS runtime 版本会变，按 simctl 里真实存在的设备名挑一台 iPhone 模拟器。
+          xcrun simctl list devices available | head -20 || true
+          DEV_NAME=$(xcrun simctl list devices available | sed -n 's/^ *\(iPhone[^(]*(.*/\1/p' | sed 's/ *$//' | head -1)
+          echo "simulator device: $DEV_NAME"
+          if [ -z "$DEV_NAME" ]; then echo "no iOS simulator device available"; exit 1; fi
           xcodebuild test \
             -project LumaMoonCamera.xcodeproj \
             -scheme LumaMoonCamera \
             -configuration Debug \
-            -destination "platform=iOS Simulator,id=$DEST_ID" \
+            -destination "platform=iOS Simulator,name=$DEV_NAME" \
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             CODE_SIGNING_ALLOWED=NO \
             ONLY_ACTIVE_ARCH=YES > build.log 2>&1 || true
@@ -144,16 +143,15 @@ jobs:
       - name: Run geometry, EXIF and inference tests for all twenty models
         run: |
           set -o pipefail
-          # 镜像自带的 iOS runtime 版本会变，别写死机型和 OS，从 xcodebuild 自己列出的可用 destination 里挑一台。
-          DEST_ID=$(xcodebuild -project LumaMoonCamera.xcodeproj -scheme LumaMoonCamera -showdestinations 2>/dev/null \
-            | grep -oE "platform:iOS Simulator, id:[0-9A-Fa-f-]{36}" | head -1 | sed 's/.*id://')
-          echo "simulator: $DEST_ID"
-          if [ -z "$DEST_ID" ]; then echo "镜像里没有可用的 iOS 模拟器 runtime"; exit 1; fi
+          # 镜像里的 iOS runtime 版本会变，按 simctl 里真实存在的设备名挑一台 iPhone 模拟器。
+          DEV_NAME=$(xcrun simctl list devices available | sed -n 's/^ *\(iPhone[^(]*(.*/\1/p' | sed 's/ *$//' | head -1)
+          echo "simulator device: $DEV_NAME"
+          if [ -z "$DEV_NAME" ]; then echo "no iOS simulator device available"; exit 1; fi
           xcodebuild test \
             -project LumaMoonCamera.xcodeproj \
             -scheme LumaMoonCamera \
             -configuration Debug \
-            -destination "platform=iOS Simulator,id=$DEST_ID" \
+            -destination "platform=iOS Simulator,name=$DEV_NAME" \
             -derivedDataPath "$RUNNER_TEMP/ModelTestDerivedData" \
             CODE_SIGNING_ALLOWED=NO \
             ONLY_ACTIVE_ARCH=YES | cat
