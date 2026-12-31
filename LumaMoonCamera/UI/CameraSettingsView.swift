@@ -100,13 +100,14 @@ struct CameraSettingsView: View {
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("出片顺序固定为：先降噪压掉会被 4 倍放大的彩噪，再用边缘掩膜把轮廓锐出棱角，然后跑 AI 超清，最后小半径收尾并把真实边缘混回去。每个模式都只拍一张，不做任何多帧合成；5 倍以上只是自动多叠一档降噪。")
+                    Text("出片顺序固定为：先降噪压掉会被 4 倍放大的彩噪，再用边缘掩膜把轮廓锐出棱角，然后跑 AI 超清，最后小半径收尾并把真实边缘混回去。默认每个模式都只拍一张，不做多帧合成；5 倍以上只是自动多叠一档降噪。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                Section("App 内照片副本") {
+                Section("App 内相册") {
+                    Toggle("App 内相册保留成片", isOn: $camera.tuning.keepAlbumCopyEnabled)
                     Text(backupSummary)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -116,10 +117,18 @@ struct CameraSettingsView: View {
                             _ = PhotoBackupStore.clearCameraBackups()
                             refreshBackupStats()
                         } label: {
-                            Label("清空拍照兜底副本", systemImage: "trash")
+                            Label("清空 App 内相册副本", systemImage: "trash")
                         }
                     }
-                    Text("正常情况下照片直接写进系统相册，沙盒里不留第二份；只有系统相册六条通道全失败时，才会在这里落一份原尺寸、原画质的兜底副本，让你还能点「导出备份」救回这张照片。清空只删这些兜底副本，图库里「再增强」导出的成片不受影响。")
+                    Text("打开后每张成片会在 App 内留一份，**存的是成片本身**（和写进系统相册的是同一份字节，不是另存的相机原图），这样点左下角缩略图进图库，第一张就是刚拍的那张，也能直接在这里再超分。关掉后图库只显示系统相册写入失败时的兜底副本。清理只删这些副本，不影响系统相册里已经存好的照片。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Section("多帧合成（可选，默认关）") {
+                    Toggle("多帧合成（连拍 5 帧配准平均）", isOn: $camera.tuning.multiFrameFusionEnabled)
+                    Text("默认关闭：拍照、超级像素、超级微距都只拍一张，按下快门立刻出片，跟 v2.2 一样。只有打开这个开关，这三种模式才会连拍 5 帧做配准平均，噪点能再压一档，代价是每次多等约 1–2 秒，移动目标会留残影。超级月亮不受此开关影响，恒为三帧——那不是降噪手段，是圆形光源对齐算法本身需要多帧。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -131,7 +140,7 @@ struct CameraSettingsView: View {
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("注意：v2.4 已按你的要求去掉所有多帧连拍与合成，拍照、超级像素、超级微距都只拍一张，噪点全部由先降噪、再边缘锐化、最后超清的链路解决；只有超级月亮仍是三帧，因为圆形光源对齐算法本身需要多帧。")
+                    Text("注意：拍照、超级像素、超级微距默认只拍一张（跟 v2.2 一致），噪点全部由先降噪、再边缘锐化、最后超清的链路解决；想再压一档噪点，去上面的「多帧合成（可选）」手动打开 5 帧连拍。超级月亮恒为三帧。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
