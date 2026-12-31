@@ -96,7 +96,7 @@ struct CameraSettingsView: View {
                         Text("细节回注 \(Int(camera.tuning.detailMixLevel * 100))%")
                     }
                     Toggle("超长焦自动加强（5× 以上）", isOn: $camera.tuning.highZoomEdgeBoost)
-                    Text("四条滑条都是真实参数，不是摆设：降噪强度决定中值滤波与两轮亮度降噪的量；边缘锐化决定锐化强度与边缘掩膜的宽度——**只锐化真有轮廓的地方**，天空、墙面、虚化背景原样保留，所以能把棱角拉硬而不出现砂纸感；整体锐度是超分后的小半径收尾；细节回注是把真实像素的边缘高频混回超分结果的比例。\n出片顺序固定为：先降噪压掉会被 4× 放大的彩噪 → 再用边缘掩膜把轮廓锐出棱角 → 然后跑 AI 超清 → 最后小半径收尾并把真实边缘混回去。5× 以上会自动多叠一档降噪与连拍帧数（5 帧配准平均是最有效的压噪手段，慢一点但干净得多）。")
+                    Text("四条滑条都是真实参数，不是摆设：降噪强度决定中值滤波与两轮亮度降噪的量；边缘锐化决定锐化强度与边缘掩膜的宽度——**只锐化真有轮廓的地方**，天空、墙面、虚化背景原样保留，所以能把棱角拉硬而不出现砂纸感；整体锐度是超分后的小半径收尾；细节回注是把真实像素的边缘高频混回超分结果的比例。\n出片顺序固定为：先降噪压掉会被 4× 放大的彩噪 → 再用边缘掩膜把轮廓锐出棱角 → 然后跑 AI 超清 → 最后小半径收尾并把真实边缘混回去。**每个模式都只拍一张，不做任何多帧合成**，5× 以上只是自动多叠一档降噪。"
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -122,10 +122,11 @@ struct CameraSettingsView: View {
                 }
 
                 Section("高倍率防抖") {
-                    Toggle("高倍率电子防抖（EIS）", isOn: $camera.tuning.highZoomEISEnabled)
-                    Text("30× 以上手持时按陀螺仪短曝光连拍，把帧间位移配准后融合，抵消画面抖动；静止或架三脚架时可关掉以保留单帧质感。")
+                    Toggle("高倍率等待稳定（5× 以上）", isOn: $camera.tuning.highZoomEISEnabled)
+                    Text("单帧模式下最怕按下快门那一瞬间硬件变焦还没停稳——那一帧的裁切窗口是错的，后面怎么超分都带位移模糊。打开后 5× 以上会多等约 0.4 秒（总共最多 0.8 秒）等变焦和 OIS 停稳再拍。\n注意：v2.4 已按你的要求去掉所有多帧连拍与合成，拍照、超级像素、超级微距都只拍一张，噪点全部由「降噪 → 边缘锐化 → 超清」链路解决；只有超级月亮仍是三帧，因为圆形光源对齐算法本身需要多帧。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 Section("实时 AI 超清望远") {
