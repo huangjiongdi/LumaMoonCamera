@@ -46,8 +46,11 @@ jobs:
         run: |
           set -o pipefail
           # 镜像自带的 iOS runtime 版本会变，别写死机型和 OS，直接挑一台当前可用的 iPhone 模拟器。
-          DEST_ID=$(xcrun simctl list devices available -j | python3 -c "import json,sys;d=json.load(sys.stdin)['devices'];ids=[x['udid'] for v in d.values() for x in v if x.get('isAvailable') and x['name'].startswith('iPhone')];print(ids[0] if ids else '')")
+          # 镜像自带的 iOS runtime 版本会变，别写死机型和 OS，从 xcodebuild 自己列出的可用 destination 里挑一台。
+          DEST_ID=$(xcodebuild -project LumaMoonCamera.xcodeproj -scheme LumaMoonCamera -showdestinations 2>/dev/null \
+            | grep -oE "platform:iOS Simulator, id:[0-9A-Fa-f-]{36}" | head -1 | sed 's/.*id://')
           echo "simulator: $DEST_ID"
+          if [ -z "$DEST_ID" ]; then echo "镜像里没有可用的 iOS 模拟器 runtime"; exit 1; fi
           xcodebuild test \
             -project LumaMoonCamera.xcodeproj \
             -scheme LumaMoonCamera \
@@ -144,8 +147,11 @@ jobs:
       - name: Run geometry, EXIF and inference tests for all twenty models
         run: |
           set -o pipefail
-          DEST_ID=$(xcrun simctl list devices available -j | python3 -c "import json,sys;d=json.load(sys.stdin)['devices'];ids=[x['udid'] for v in d.values() for x in v if x.get('isAvailable') and x['name'].startswith('iPhone')];print(ids[0] if ids else '')")
+          # 镜像自带的 iOS runtime 版本会变，别写死机型和 OS，从 xcodebuild 自己列出的可用 destination 里挑一台。
+          DEST_ID=$(xcodebuild -project LumaMoonCamera.xcodeproj -scheme LumaMoonCamera -showdestinations 2>/dev/null \
+            | grep -oE "platform:iOS Simulator, id:[0-9A-Fa-f-]{36}" | head -1 | sed 's/.*id://')
           echo "simulator: $DEST_ID"
+          if [ -z "$DEST_ID" ]; then echo "镜像里没有可用的 iOS 模拟器 runtime"; exit 1; fi
           xcodebuild test \
             -project LumaMoonCamera.xcodeproj \
             -scheme LumaMoonCamera \
