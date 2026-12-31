@@ -233,6 +233,21 @@ enum PhotoBackupStore {
     /// 拍照兜底副本的文件名前缀。图库「再增强」导出的成片用别的命名，绝不能被这里误删。
     static let cameraBackupPrefix = "LumaMoon_"
 
+    /// 「App 内相册最新一张」的标记文件名。图库打开时按它选片，
+    /// 修掉「点缩略图却看到旧照片」——只按时间排序时，同秒写入或残留旧文件都会选错。
+    static let latestFilenameKey = "LumaMoon.latestAlbumFilename"
+
+    static var latestFilename: String? {
+        get { UserDefaults.standard.string(forKey: latestFilenameKey) }
+        set {
+            if let newValue {
+                UserDefaults.standard.set(newValue, forKey: latestFilenameKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: latestFilenameKey)
+            }
+        }
+    }
+
     static func save(data: Data, directory: URL? = nil, filename: String? = nil) throws -> URL {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let directory = directory ?? documents.appendingPathComponent("清月照片", isDirectory: true)
@@ -243,6 +258,11 @@ enum PhotoBackupStore {
         try data.write(to: url, options: .atomic)
         guard let values = try? url.resourceValues(forKeys: [.fileSizeKey]), values.fileSize == data.count else {
             throw ProcessingError.encodingFailed
+        }
+        // 写成功就把它标成「最新一张」，图库据此定位，而不是靠时间排序猜。
+        // 只在默认目录（真正的 App 内相册）记录，测试用的临时目录不污染标记。
+        if directory == Self.defaultDirectory {
+            latestFilename = url.lastPathComponent
         }
         return url
     }
@@ -270,9 +290,13 @@ enum PhotoBackupStore {
             at: directory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
         ) else { return 0 }
         var removed = 0
+        var removedLatest = false
         for file in files where file.lastPathComponent.hasPrefix(cameraBackupPrefix) {
+            if file.lastPathComponent == latestFilename { removedLatest = true }
             if (try? FileManager.default.removeItem(at: file)) != nil { removed += 1 }
         }
+        // 刚被清掉的那张不能再当"最新"，否则图库下次打开会指向一个不存在的文件。
+        if removedLatest { latestFilename = nil }
         return removed
     }
 
