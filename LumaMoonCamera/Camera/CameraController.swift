@@ -515,7 +515,7 @@ final class CameraController: NSObject, ObservableObject {
         tuning.realtimeSuperResEnabled.toggle()
         applyTuning()
         updateRealtimeSuperResIfNeeded()
-        CameraHaptics.light()
+        CameraHaptics.zoomTick()
     }
 
     private func configureRealtimeCallbacks() {
