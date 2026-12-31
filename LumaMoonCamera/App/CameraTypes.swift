@@ -5,6 +5,7 @@ enum CaptureMode: Int, CaseIterable, Identifiable {
     case moon = 0
     case photo = 1
     case superPixel = 2
+    case macro = 3
 
     var id: Int { rawValue }
     var title: String {
@@ -12,6 +13,7 @@ enum CaptureMode: Int, CaseIterable, Identifiable {
         case .moon: return "超级月亮"
         case .photo: return "拍照"
         case .superPixel: return "超级像素"
+        case .macro: return "超级微距"
         }
     }
 
@@ -19,16 +21,19 @@ enum CaptureMode: Int, CaseIterable, Identifiable {
         switch self {
         case .moon: return [5, 10, 20, 50, 100, 200]
         case .superPixel: return [0.5, 1, 5]
+        case .macro: return [0.5, 1, 2, 5, 10, 20, 30, 40, 50, 60]
         case .photo: return [0.5, 1, 2, 5, 10, 30, 50, 100, 150, 200, 250, 300]
         }
     }
 
     /// 各模式自己的条目表：拍照 40 款、月亮 20 款、超级像素 20 款，都按「越精细越真实 → 越快」排。
+    /// 超级微距与主拍照共用同一批模型条目，处理链路也完全一样，区别只在锁定的镜头与倍率范围。
     var models: [SuperResolutionModelDefinition] {
         switch self {
         case .moon: return SuperResolutionModelDefinition.moonModels
         case .photo: return SuperResolutionModelDefinition.captureModels
         case .superPixel: return SuperResolutionModelDefinition.superPixelModels
+        case .macro: return SuperResolutionModelDefinition.captureModels
         }
     }
 
@@ -37,15 +42,18 @@ enum CaptureMode: Int, CaseIterable, Identifiable {
         case .moon: return .moonModel
         case .photo: return .default
         case .superPixel: return .superPixelDefault
+        case .macro: return .default
         }
     }
 
     /// 每个模式允许的输出像素档。超级月亮只有 12MP 与 24MP：它的三帧对齐、程序化月面
     /// 和长焦裁切都吃内存，再往上加档只会变成纯上采样，不增加任何真实月面信息。
+    /// 超级微距走超广角 12MP 母版，输出档从 12MP 一直到 200MP。
     var resolutions: [OutputResolution] {
         switch self {
         case .moon: return [.mp12, .mp24]
         case .superPixel: return OutputResolution.superPixel
+        case .macro: return OutputResolution.macro
         case .photo: return OutputResolution.standard
         }
     }
@@ -76,6 +84,8 @@ enum OutputResolution: Int, CaseIterable, Identifiable {
     static let standard: [OutputResolution] = [.mp12, .mp24, .mp48, .mp50, .mp64, .mp100]
     /// 高像素（超级像素）保留 200MP 与 400MP 两档，400MP 排在 200MP 旁边。
     static let superPixel: [OutputResolution] = [.mp200, .mp400]
+    /// 超级微距：超广角母版 12MP 起，一路到 200MP。
+    static let macro: [OutputResolution] = [.mp12, .mp24, .mp48, .mp50, .mp64, .mp100, .mp200]
 }
 
 enum FlashSetting: String, CaseIterable, Identifiable {
@@ -368,6 +378,8 @@ enum CameraZoomMapping {
     static let telephotoDisplayZoom: CGFloat = 5
     /// 月亮模式的可变范围：5× 长焦光学底座，之后靠这颗长焦的数字变焦，上限 200×。
     static let moonMaximumDisplayZoom: CGFloat = 200
+    /// 超级微距只用超广角：0.5× 是它的光学底座，往上全部是这颗超广角的数字变焦，上限 60×。
+    static let macroMaximumDisplayZoom: CGFloat = 60
 
     static func deviceUnit(ultraWideIsBase: Bool) -> CGFloat {
         ultraWideIsBase ? 2 : 1
@@ -387,9 +399,16 @@ enum CameraZoomMapping {
         switch mode {
         case .moon: display = min(moonMaximumDisplayZoom, max(telephotoDisplayZoom, clamped))
         case .superPixel: display = nearestNativeZoom(to: clamped)
+        case .macro: display = min(macroMaximumDisplayZoom, max(ZoomLens.ultraWide.displayBase, clamped))
         case .photo: display = clamped
         }
-        let lens: ZoomLens = mode == .moon ? .tele : ZoomLens.lens(forDisplay: display)
+        // 月亮锁长焦，超级微距锁超广角，其余按区间锁定对应物理镜头。
+        let lens: ZoomLens
+        switch mode {
+        case .moon: lens = .tele
+        case .macro: lens = .ultraWide
+        default: lens = ZoomLens.lens(forDisplay: display)
+        }
         let native = min(maximum, max(0.5, display / lens.displayBase))
         return CameraZoomPlan(lens: lens, nativeFactor: native, extraCrop: 1)
     }
