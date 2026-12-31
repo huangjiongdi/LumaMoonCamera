@@ -12,7 +12,7 @@ struct CameraSettingsView: View {
                         .onChange(of: camera.rememberSettings) { _ in
                             camera.persistSettings()
                         }
-                    Text("开着：模式、像素档、四个模式各自的模型、曝光/白平衡/对焦、模型进度两条滑杆、锐化去噪、电子防抖、实时超清、闪光、九宫格、定时全部原样留到下次打开。关掉即停止记录，并清掉已经存下的那份。")
+                    Text("开着：模式、像素档、四个模式各自的模型、曝光/白平衡/对焦、模型进度两条滑杆、降噪/边缘锐化/整体锐度三条强度、超长焦加强、锐化去噪、电子防抖、实时超清、闪光、九宫格、定时全部原样留到下次打开。关掉即停止记录，并清掉已经存下的那份。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -78,9 +78,19 @@ struct CameraSettingsView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                Section("锐化去噪") {
-                    Toggle("锐化去噪（去噪 → 超分 → 锐化 → 细节回注）", isOn: $camera.tuning.sharpDenoiseEnabled)
-                    Text("出片顺序：按真实设备变焦倍数先降噪压掉放大的彩噪 → 跑一次 AI 超分 → 温和锐化（强度上限已下调，避免光晕）→ 把真实像素的高频分量按比例混回结果（这一步专门压涂抹感）→ Lanczos 上采样到目标像素。关掉则只跑单段超分，噪点会跟图一起被放大，5× 以上会明显发糊。")
+                Section("锐化去噪 · 强度调节") {
+                    Toggle("锐化去噪（降噪 → 边缘锐化 → AI 超清）", isOn: $camera.tuning.sharpDenoiseEnabled)
+                    Slider(value: $camera.tuning.noiseReduction, in: 0...1) {
+                        Text("降噪强度 \(Int(camera.tuning.noiseReduction * 100))%")
+                    }
+                    Slider(value: $camera.tuning.edgeSharpenLevel, in: 0...1) {
+                        Text("边缘锐化（棱角）\(Int(camera.tuning.edgeSharpenLevel * 100))%")
+                    }
+                    Slider(value: $camera.tuning.sharpening, in: 0...1) {
+                        Text("整体锐度 \(Int(camera.tuning.sharpening * 100))%")
+                    }
+                    Toggle("超长焦自动加强（5× 以上）", isOn: $camera.tuning.highZoomEdgeBoost)
+                    Text("出片顺序按你要求固定成：先按真实设备变焦倍数降噪压掉会被放大的彩噪 → 再用 0.8px 小半径把边缘锐出棱角 → 然后才跑 AI 超清 → 最后做小半径收尾锐化并把真实像素的高频分量混回去。\n拉「边缘锐化」最直观：曝光边缘、文字边缘、建筑轮廓会明显变硬，出现清晰的棱角；拉「降噪强度」则先把颗粒抹平，两者搭配才不会出现锐化把噪点描成硬边的情况。超长焦加强开着时，5× 以上会自动多叠一档降噪和边缘强度，不用每次手动调。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -135,12 +145,14 @@ struct CameraSettingsView: View {
                 }
 
                 Section("超分处理") {
-                    Slider(value: $camera.tuning.sharpening, in: 0...1) { Text("细节锐度 \(Int(camera.tuning.sharpening * 100))%") }
-                    Slider(value: $camera.tuning.noiseReduction, in: 0...1) { Text("降噪强度 \(Int(camera.tuning.noiseReduction * 100))%") }
                     Picker("保存格式", selection: $camera.tuning.jpegInsteadOfHEIF) {
                         Text("HEIF（较小）").tag(false)
                         Text("JPEG（兼容）").tag(true)
                     }
+                    Text("锐化与降噪的强度都移到上面「锐化去噪 · 强度调节」里，这里只放保存格式，不再有重复滑杆。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 Section("辅助") {
