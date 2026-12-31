@@ -30,19 +30,42 @@ actor PhotoProcessor {
             }
         }
         var warning: String?
+        var synthesizedMoonTexture = false
+        var fusedZoomFrames = 0
 
         if options.mode == .moon {
             progress(0.08)
             let frames = Array(decoded.prefix(3))
             if let moon = moonProcessor.process(images: frames) {
                 decoded = [moon.image]
+                synthesizedMoonTexture = moon.textureSynthesized
                 if !moon.moonDetected {
                     warning = "未稳定识别月面，已保留原构图并完成增强"
+                } else if moon.framesFused > 1, moon.discRegistered {
+                    warning = "已按圆形光源圆心与半径对齐融合 \(moon.framesFused) 帧"
                 } else if moon.framesFused > 1 {
-                    warning = "已融合 \(moon.framesFused) 帧并保存月面照片"
+                    warning = "已平移对齐融合 \(moon.framesFused) 帧"
+                } else {
+                    warning = "仅单帧可用，未做三帧融合"
                 }
             } else {
                 warning = "月面融合失败，已用单帧继续处理"
+            }
+            if synthesizedMoonTexture {
+                warning = [warning, "月面环形山与月海纹理由程序化生成（模拟效果，不是相机记录的真实细节）"]
+                    .compactMap { $0 }.joined(separator: "；")
+            }
+        } else if options.frameCount > 1 {
+            // 高倍率电子防抖：多帧平移对齐后平均，抖动和随机噪点一起被抵消。
+            progress(0.08)
+            let frames = Array(decoded.prefix(options.frameCount))
+            if frames.count > 1, let fused = FrameAligner.fuse(frames, context: context) {
+                decoded = [fused.image]
+                fusedZoomFrames = fused.fusedFrames
+                if fused.fusedFrames > 1 {
+                    warning = String(format: "电子防抖已对齐融合 %d 帧（平均抖动 %.1fpx）",
+                                     fused.fusedFrames, Double(fused.averageShiftPixels))
+                }
             }
         }
         guard var source = decoded.first else { throw ProcessingError.invalidImage }
@@ -62,7 +85,9 @@ actor PhotoProcessor {
                                   Double(options.displayZoom), Double(effectiveCrop))
             }
             source = try centerCrop(source, factor: effectiveCrop)
-            source = try denoiseForExtremeCrop(source, amount: min(0.9, 0.35 + effectiveCrop / 24))
+            if options.tuning.sharpDenoiseEnabled {
+                source = try denoiseForExtremeCrop(source, amount: min(0.9, 0.35 + effectiveCrop / 24))
+            }
         }
         progress(0.12)
 
@@ -77,55 +102,129 @@ actor PhotoProcessor {
             processingTuning.noiseReduction = min(0.75, max(0.35, processingTuning.noiseReduction))
             processingTuning.sharpening = min(0.8, max(0.45, processingTuning.sharpening))
         }
+        // 两个滑块推导真实参数；高倍率与月亮再额外加一档，保证纹理在高倍裁切后仍可辨认。
+        var effort = ProcessingEffort.make(tuning: processingTuning, displayZoom: options.displayZoom)
+        if options.mode == .moon || options.displayZoom >= 30 {
+            effort = ProcessingEffort(overlap: effort.overlap,
+                                      budgetScale: effort.budgetScale,
+                                      sharpenGain: min(0.95, effort.sharpenGain + 0.12),
+                                      dualStageSharpen: true,
+                                      highZoomPolish: true)
+        }
+        // 模型条目自带的预设：精细 = 更密的分块重叠 + 双级锐化，快速 = 更少分块。两者都真实生效。
+        effort = effort.adjusted(for: options.model.preset)
+        let sharpDenoise = processingTuning.sharpDenoiseEnabled
         let output: CGImage
         var didUseModel = false
         do {
-            output = try engine.process(source, resolution: options.resolution, model: model, tuning: processingTuning, progress: { value in
+            output = try engine.process(source, resolution: options.resolution, model: model,
+                                        tuning: processingTuning, effort: effort,
+                                        preDenoise: sharpDenoise, progress: { value in
                 progress(0.12 + value * 0.78)
             })
             didUseModel = true
         } catch {
             let modelError = error
-            // A generative model can fail on extreme crops; retry with the conservative default
-            // before giving up so the photo is still super-resolved.
-            if options.extraDigitalCrop > 4, model.id != SuperResolutionModelDefinition.default.id,
-               let retried = try? engine.process(source, resolution: options.resolution,
-                                                 model: .default, tuning: processingTuning,
-                                                 progress: { value in progress(0.12 + value * 0.78) }) {
-                output = retried
-                didUseModel = true
-                warning = "\(model.displayName) 在高倍裁切下失败（\(modelError.localizedDescription)）；已自动改用 \(SuperResolutionModelDefinition.default.displayName) 完成超分"
-            } else {
-                do {
-                    output = try engine.fallbackProcess(source, resolution: options.resolution, tuning: processingTuning)
-                    warning = "\(model.displayName) 模型处理失败：\(modelError.localizedDescription)；已用兼容增强保存照片"
-                } catch {
-                    output = source
-                    warning = "\(model.displayName) 模型处理失败：\(modelError.localizedDescription)；内存或编码资源不足，已保存未超分照片"
+            // 模型失败就换模型重试，绝不把“没超分”的原图当成品存下去。
+            var recovered: CGImage?
+            var recoveredName: String?
+            for alternative in [SuperResolutionModelDefinition.default,
+                                SuperResolutionModelDefinition.allBase.last].compactMap({ $0 }) {
+                guard alternative.id != model.id else { continue }
+                if let image = try? engine.process(source, resolution: options.resolution,
+                                                   model: alternative, tuning: processingTuning,
+                                                   effort: effort, preDenoise: sharpDenoise,
+                                                   progress: { value in progress(0.12 + value * 0.78) }) {
+                    recovered = image
+                    recoveredName = alternative.displayName
+                    break
                 }
+            }
+            if let recovered, let recoveredName {
+                output = recovered
+                didUseModel = true
+                warning = [warning, "\(model.displayName) 处理失败（\(modelError.localizedDescription)）；已改用 \(recoveredName) 完成超分"]
+                    .compactMap { $0 }.joined(separator: "；")
+            } else {
+                throw modelError
             }
         }
 
         progress(0.92)
         var finalImage = output
-        if options.resolution.pixelCount > output.width * output.height {
+        let requestedPixels = options.resolution.pixelCount
+        if requestedPixels > output.width * output.height {
             progress(0.93)
-            if let upscaled = try? resample(output, pixelCount: options.resolution.pixelCount) {
+            // 400MP is a 1.6 GB canvas; CoreGraphics or the allocator can refuse it on device. Walk
+            // down until a canvas is actually granted instead of failing the whole capture.
+            var target = requestedPixels
+            var upscaled: CGImage?
+            var attempts = 0
+            while upscaled == nil, attempts < 4 {
+                upscaled = try? resample(output, pixelCount: target)
+                if upscaled == nil {
+                    attempts += 1
+                    let reduced = max(48_000_000, target / 2)
+                    if reduced == target { break }
+                    target = reduced
+                }
+            }
+            if let upscaled {
                 finalImage = upscaled
-                let srPixels = Double(output.width * output.height) / 1_000_000
-                warning = [warning, String(format: "%.0fMP 输出由 %.0fMP 超分母版上采样得到", Double(options.resolution.pixelCount) / 1_000_000, srPixels)]
-                    .compactMap { $0 }.joined(separator: "；")
+                if target < requestedPixels {
+                    warning = [warning, String(format: "%dMP 画布超出可分配内存，已按 %dMP 输出（%.0fMP 超分母版上采样）",
+                                               requestedPixels / 1_000_000, target / 1_000_000,
+                                               Double(output.width * output.height) / 1_000_000)]
+                        .compactMap { $0 }.joined(separator: "；")
+                } else {
+                    let srPixels = Double(output.width * output.height) / 1_000_000
+                    warning = [warning, String(format: "%dMP 输出由 %.0fMP 超分母版上采样得到",
+                                               requestedPixels / 1_000_000, srPixels)]
+                        .compactMap { $0 }.joined(separator: "；")
+                }
             } else {
                 warning = [warning, "内存不足，已保存 \(Int(Double(output.width * output.height) / 1_000_000))MP 超分母版"]
                     .compactMap { $0 }.joined(separator: "；")
             }
         }
-        let encoded = try encode(finalImage, jpeg: options.tuning.jpegInsteadOfHEIF, options: options, usedModel: didUseModel)
-        if encoded.usedJPEGFallback && !options.tuning.jpegInsteadOfHEIF {
+        var encodedPhoto: (data: Data, usedJPEGFallback: Bool)
+        var heifSkippedNote: String?
+        do {
+            let mustUseJPEG = max(finalImage.width, finalImage.height) > 16_384
+            if mustUseJPEG, !options.tuning.jpegInsteadOfHEIF {
+                heifSkippedNote = "\(finalImage.width)×\(finalImage.height) 超出单帧 HEIF 上限，已直接用 JPEG 保存"
+            }
+            encodedPhoto = try encode(finalImage, jpeg: options.tuning.jpegInsteadOfHEIF || mustUseJPEG,
+                                      options: options, usedModel: didUseModel,
+                                      syntheticMoon: synthesizedMoonTexture)
+        } catch {
+            // A very large canvas can be granted and then fail inside the encoder. Retry once at a
+            // smaller pixel count so the capture is still delivered.
+            let shrinkTarget = min(200_000_000, max(48_000_000, requestedPixels / 2))
+            guard let shrunk = try? resample(output, pixelCount: shrinkTarget),
+                  let retried = try? encode(shrunk, jpeg: true, options: options, usedModel: didUseModel,
+                                            syntheticMoon: synthesizedMoonTexture) else { throw error }
+            finalImage = shrunk
+            encodedPhoto = retried
+            warning = [warning, "\(requestedPixels / 1_000_000)MP 编码失败，已按 \(shrinkTarget / 1_000_000)MP 保存"]
+                .compactMap { $0 }.joined(separator: "；")
+        }
+        let encoded = encodedPhoto
+        if encoded.usedJPEGFallback && !options.tuning.jpegInsteadOfHEIF && heifSkippedNote == nil {
             warning = [warning, "HEIF 编码不可用，已改用 JPEG 保存"].compactMap { $0 }.joined(separator: "；")
+        }
+        if let heifSkippedNote {
+            warning = [warning, heifSkippedNote].compactMap { $0 }.joined(separator: "；")
         }
         if let cropNote {
             warning = [cropNote, warning].compactMap { $0 }.joined(separator: "；")
+        }
+        if sharpDenoise {
+            warning = [warning, "锐化去噪已执行：去噪 → \(model.displayName) 超分 → 锐化 → 高保真重采样（\(effort.summaryLine)）"]
+                .compactMap { $0 }.joined(separator: "；")
+        }
+        if fusedZoomFrames > 1 {
+            warning = [warning, "高倍率电子防抖：\(fusedZoomFrames) 帧对齐平均"].compactMap { $0 }.joined(separator: "；")
         }
         let thumbnail = makeThumbnail(finalImage)
         progress(1)
@@ -184,10 +283,13 @@ actor PhotoProcessor {
         let aspect = Double(image.width) / Double(image.height)
         let width = Int((Double(pixelCount) * aspect).squareRoot().rounded()) & ~1
         let height = max(2, Int((Double(width) / aspect).rounded()) & ~1)
-        guard width <= 16_384, height <= 16_384 else { return nil }
+        guard width <= 32_768, height <= 32_768 else { return nil }
         let byteCount = width * height * 4
-        let budget = Int(ProcessInfo.processInfo.physicalMemory) / 3
+        // Half of physical memory is the ceiling a foreground capture may borrow; the caller walks
+        // down to a smaller canvas when the allocation is refused.
+        let budget = Int(ProcessInfo.processInfo.physicalMemory) / 2
         guard byteCount < budget else { return nil }
+        guard width * 4 < Int(Int32.max) else { return nil }
         guard let canvas = CGContext(
             data: nil,
             width: width,
@@ -222,17 +324,17 @@ actor PhotoProcessor {
         return cropped
     }
 
-    private func encode(_ image: CGImage, jpeg: Bool, options: ProcessingOptions, usedModel: Bool) throws -> (data: Data, usedJPEGFallback: Bool) {
-        if !jpeg, let data = encode(image, type: .heic, quality: 0.94, options: options, usedModel: usedModel) {
+    private func encode(_ image: CGImage, jpeg: Bool, options: ProcessingOptions, usedModel: Bool, syntheticMoon: Bool) throws -> (data: Data, usedJPEGFallback: Bool) {
+        if !jpeg, let data = encode(image, type: .heic, quality: 0.94, options: options, usedModel: usedModel, syntheticMoon: syntheticMoon) {
             return (data, false)
         }
-        if let data = encode(image, type: .jpeg, quality: 0.95, options: options, usedModel: usedModel) {
+        if let data = encode(image, type: .jpeg, quality: 0.95, options: options, usedModel: usedModel, syntheticMoon: syntheticMoon) {
             return (data, true)
         }
         throw ProcessingError.encodingFailed
     }
 
-    private func encode(_ image: CGImage, type: UTType, quality: CGFloat, options: ProcessingOptions, usedModel: Bool) -> Data? {
+    private func encode(_ image: CGImage, type: UTType, quality: CGFloat, options: ProcessingOptions, usedModel: Bool, syntheticMoon: Bool) -> Data? {
         autoreleasepool { () -> Data? in
             let data = NSMutableData()
             guard let destination = CGImageDestinationCreateWithData(data, type.identifier as CFString, 1, nil) else { return nil }
@@ -242,7 +344,7 @@ actor PhotoProcessor {
             case .superPixel: modeName = "super-pixel"
             case .moon: modeName = "moon"
             }
-            let comment = "LumaMoonCamera | mode=\(modeName) | model=\(options.model.id) | engine=\(usedModel ? "coreml" : "compatibility-fallback") | displayZoom=\(String(format: "%.3f", Double(options.displayZoom)))x | nativeZoom=\(String(format: "%.3f", Double(options.nativeZoom)))x | softwareCrop=\(String(format: "%.3f", Double(options.extraDigitalCrop)))x | output=\(image.width)x\(image.height) | frames=\(options.frameCount) | detail=\(options.model.isGenerative ? "estimated-generative" : "estimated-conservative")"
+            let comment = "LumaMoonCamera | mode=\(modeName) | model=\(options.model.id) | engine=\(usedModel ? "coreml" : "compatibility-fallback") | displayZoom=\(String(format: "%.3f", Double(options.displayZoom)))x | nativeZoom=\(String(format: "%.3f", Double(options.nativeZoom)))x | softwareCrop=\(String(format: "%.3f", Double(options.extraDigitalCrop)))x | output=\(image.width)x\(image.height) | frames=\(options.frameCount) | detail=\(options.model.isGenerative ? "estimated-generative" : "estimated-conservative") | detailLevel=\(Int(options.tuning.detailLevel * 100)) | effortLevel=\(Int(options.tuning.effortLevel * 100)) | sharpDenoise=\(options.tuning.sharpDenoiseEnabled ? "on" : "off") | highZoomEIS=\(options.tuning.highZoomEISEnabled ? "on" : "off") | moonRelief=\(syntheticMoon ? "synthetic-procedural-not-sensor-data" : "none")"
 
             var metadata = options.sourceMetadata
             var tiff = metadata[kCGImagePropertyTIFFDictionary as String] as? [String: Any] ?? [:]
