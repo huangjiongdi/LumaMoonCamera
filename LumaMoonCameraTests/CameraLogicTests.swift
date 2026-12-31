@@ -562,16 +562,43 @@ final class CameraLogicTests: XCTestCase {
         XCTAssertTrue(CaptureMode.superPixel.models.contains { $0.id == model.id })
     }
 
-    func testHighZoomEffortBacksOffSharpeningAndRaisesDetailInjection() {
+    func testHighZoomEffortRaisesEdgeSharpenAndKeepsSingleSmallRadiusPass() {
         var tuning = CaptureTuning()
         tuning.detailLevel = 1
         tuning.effortLevel = 1
         let normal = ProcessingEffort.make(tuning: tuning, displayZoom: 1)
         let zoomed = ProcessingEffort.make(tuning: tuning, displayZoom: 12)
-        XCTAssertLessThan(zoomed.sharpenGain, normal.sharpenGain)
+        // v2.2：超长焦不再压低锐化——压低锐化正是"糊"的直接原因，改为高倍率加强边缘棱角。
+        XCTAssertGreaterThan(zoomed.sharpenGain, normal.sharpenGain)
         XCTAssertGreaterThan(zoomed.detailMix, normal.detailMix)
-        XCTAssertFalse(zoomed.dualStageSharpen, "高倍率不再做第二级大半径锐化，那正是涂抹感来源")
-        XCTAssertLessThanOrEqual(zoomed.sharpenGain, 0.7)
+        XCTAssertFalse(zoomed.dualStageSharpen, "高倍率不做第二级大半径锐化，白边和糊都来自那一步")
+        XCTAssertLessThanOrEqual(zoomed.sharpenGain, 0.8)
+    }
+
+    func testHighZoomEdgeBoostCanBeDisabled() {
+        var tuning = CaptureTuning()
+        tuning.highZoomEdgeBoost = false
+        let off = ProcessingEffort.make(tuning: tuning, displayZoom: 12)
+        tuning.highZoomEdgeBoost = true
+        let on = ProcessingEffort.make(tuning: tuning, displayZoom: 12)
+        XCTAssertGreaterThan(on.sharpenGain, off.sharpenGain)
+    }
+
+    func testLegacySettingsDecodeFillsNewEdgeFieldsWithDefaults() throws {
+        // 模拟 v2.1 落盘的设置：没有 edgeSharpenLevel / highZoomEdgeBoost 两个新字段。
+        let legacy = """
+        {"exposureBias":-0.5,"manualExposureEnabled":false,"iso":100,"shutterSeconds":0.008,
+         "whiteBalanceKelvin":5500,"manualWhiteBalanceEnabled":false,"focusPosition":0.85,
+         "manualFocusEnabled":false,"sharpening":0.42,"noiseReduction":0.6,
+         "jpegInsteadOfHEIF":false,"detailLevel":0.7,"effortLevel":0.4,
+         "sharpDenoiseEnabled":true,"highZoomEISEnabled":true,"realtimeSuperResEnabled":true}
+        """
+        let decoded = try JSONDecoder().decode(CaptureTuning.self, from: Data(legacy.utf8))
+        XCTAssertEqual(decoded.sharpening, 0.42, accuracy: 0.0001, "老字段要原样读回，不能被默认值覆盖")
+        XCTAssertEqual(decoded.detailLevel, 0.7, accuracy: 0.0001)
+        XCTAssertEqual(decoded.edgeSharpenLevel, CaptureTuning().edgeSharpenLevel, accuracy: 0.0001,
+                       "缺失的新字段应按默认值补齐，而不是让整份设置解码失败")
+        XCTAssertTrue(decoded.highZoomEdgeBoost)
     }
 
     func testPersistedSettingsRoundTripKeepsEveryField() throws {
