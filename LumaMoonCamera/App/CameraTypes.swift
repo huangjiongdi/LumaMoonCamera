@@ -253,10 +253,12 @@ struct SuperResolutionModelDefinition: Identifiable, Hashable {
         ?? captureModels.first { $0.baseID == "RealESRGAN_Compact" }
         ?? captureModels[0]
     static let moonModel = moonModels.first { $0.baseID == "RealESRGAN_x4plus" } ?? moonModels[0]
-    static let superPixelDefault = superPixelModels.first { $0.baseID == "SwinIR_Real_x4_GAN" } ?? superPixelModels[0]
+    /// 超级像素默认用 Real-ESRGAN Compact：真实权重里最均衡的一只，200/400MP 画布下不会把
+    /// 大量推测纹理叠进成片，出片速度和细节平衡都最稳。
+    static let superPixelDefault = superPixelModels.first { $0.baseID == "RealESRGAN_Compact" } ?? superPixelModels[0]
 }
 
-struct CaptureTuning: Equatable {
+struct CaptureTuning: Equatable, Codable {
     var exposureBias: Float = -0.3
     var manualExposureEnabled = false
     var iso: Float = 100
@@ -293,25 +295,31 @@ struct ProcessingEffort: Equatable {
     let dualStageSharpen: Bool
     /// 高倍率下是否额外做一次边缘保持放大（Lanczos + 局部对比）。
     let highZoomPolish: Bool
+    /// 细节回注强度 0–1：把真实低分辨率像素按这个比例混回超分结果。
+    /// 这是压涂抹感的关键一步——GAN 模型在数字变焦的糊输入上会生成蜡质纹理，
+    /// 混入真实像素能保住颗粒与边缘，代价是不那么"魔法锐"。
+    var detailMix: Double = 0.18
 
     static func make(tuning: CaptureTuning, displayZoom: CGFloat) -> ProcessingEffort {
         let detail = max(0, min(1, tuning.detailLevel))
         let effort = max(0, min(1, tuning.effortLevel))
         let overlap = Int((6 + detail * 18 + effort * 6).rounded())
         let budgetScale = 0.65 + effort * 0.75
-        let gain = 0.18 + detail * 0.62
+        // 高倍率把锐化增益压下来：数字变焦的输入本来就软，硬锐化只会把噪点描成涂抹感。
+        let zoomPenalty = displayZoom >= 5 ? 0.72 : 1
+        let gain = (0.18 + detail * 0.62) * zoomPenalty
         return ProcessingEffort(
             overlap: max(4, min(32, overlap)),
             budgetScale: budgetScale,
-            sharpenGain: gain,
-            dualStageSharpen: detail > 0.55,
-            highZoomPolish: displayZoom >= 30
-        )
+            sharpenGain: min(0.7, gain),
+            dualStageSharpen: detail > 0.55 && displayZoom < 5,
+            highZoomPolish: displayZoom >= 30,
+            detailMix: displayZoom >= 10 ? 0.34 : (displayZoom >= 5 ? 0.28 : 0.16))
     }
 
     var summaryLine: String {
-        String(format: "重叠 %dpx · 画布预算 ×%.2f · 锐化 %d%%%@",
-               overlap, budgetScale, Int(sharpenGain * 100),
+        String(format: "重叠 %dpx · 画布预算 ×%.2f · 锐化 %d%% · 细节回注 %d%%%@",
+               overlap, budgetScale, Int(sharpenGain * 100), Int(detailMix * 100),
                highZoomPolish ? " · 高倍率精修" : "")
     }
 
@@ -321,9 +329,10 @@ struct ProcessingEffort: Equatable {
         ProcessingEffort(
             overlap: min(32, max(4, Int((Double(overlap) * preset.overlapMultiplier).rounded()))),
             budgetScale: budgetScale * preset.budgetMultiplier,
-            sharpenGain: min(0.95, max(0.05, sharpenGain + preset.sharpenOffset)),
-            dualStageSharpen: preset == .fine ? true : dualStageSharpen,
-            highZoomPolish: highZoomPolish)
+            sharpenGain: min(0.72, max(0.05, sharpenGain + preset.sharpenOffset)),
+            dualStageSharpen: preset == .fine ? dualStageSharpen : false,
+            highZoomPolish: highZoomPolish,
+            detailMix: detailMix)
     }
 }
 
