@@ -399,12 +399,11 @@ final class CameraController: NSObject, ObservableObject {
             displayZoom: displayZoom,
             nativeZoom: nativeZoom
         )
-        // 5× 以上长焦单帧噪点就重，怎么超分都是一脸颗粒：开 EIS 时连拍五帧，
-        // 拍完在超分之前做配准平均，噪点和手持抖动一起被压下去（这是压噪最有效的一步）。
-        // 三帧的降噪收益是 1/√3，五帧能再多压约 30% 的随机噪声，代价是慢一点——用户已确认
-        // "内存不够慢一点都行，质量必须完美"。
-        let wantsTeleBurst = mode != .moon && tuning.highZoomEISEnabled && max(displayZoom, nativeZoom) >= 5
-        let count = mode == .moon ? 3 : (wantsTeleBurst ? 5 : 1)
+        // v2.4 起按用户要求回到单帧：拍照／超级像素／超级微距一律只拍一张，拍完直接走
+        // 「去噪 → 边缘锐化 → AI 超清 → 收尾锐化 → 边缘细节回注」，不再做任何多帧配准融合。
+        // 只有超级月亮仍是三帧——那不是降噪手段，是月亮对齐算法需要多帧才能对齐圆形光源，
+        // 与 v2.2 行为一致。
+        let count = mode == .moon ? 3 : 1
         captureTask?.cancel()
         captureTask = Task { [weak self] in
             guard let self else { return }
@@ -432,10 +431,12 @@ final class CameraController: NSObject, ObservableObject {
                     return
                 }
                 // 不再校验“目标原生镜头是否就位”：直接拍，拍完照常跑超分。
-                // 变焦 ramp 还没走完就按下快门的话，月亮三帧会拿到不同焦段、对齐失败，
-                // 所以先等最多 0.4 秒让硬件变焦停稳（这是防抖的一部分）。
+                // 单帧模式下最怕按下快门那一瞬间硬件变焦还没停稳——那一帧的裁切窗口是错的，
+                // 后面无论怎么超分都带位移模糊。5× 以上且开了“高倍率防抖”时把这段等待放宽到 0.8 秒。
                 if let device = self.videoDeviceInput?.device, device.isRampingVideoZoom {
-                    let deadline = Date().addingTimeInterval(0.4)
+                    let wantsLongSettle = options.tuning.highZoomEISEnabled
+                        && max(options.displayZoom, options.nativeZoom) >= 5
+                    let deadline = Date().addingTimeInterval(wantsLongSettle ? 0.8 : 0.4)
                     while device.isRampingVideoZoom && Date() < deadline {
                         Thread.sleep(forTimeInterval: 0.02)
                     }
