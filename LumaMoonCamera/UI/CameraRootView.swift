@@ -271,13 +271,26 @@ struct CameraRootView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 12)
                 .multilineTextAlignment(.center)
-            if let backupURL = camera.lastBackupURL, camera.statusMessage.contains("备份") {
-                ShareLink(item: backupURL) {
-                    Label("导出备份", systemImage: "square.and.arrow.up")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(.ultraThinMaterial, in: Capsule())
+            if let backupURL = camera.lastBackupURL,
+               (camera.statusMessage.contains("相册") || camera.statusMessage.contains("备份")) {
+                HStack(spacing: 8) {
+                    Button {
+                        camera.retrySaveToLibrary()
+                    } label: {
+                        Label("重试存相册", systemImage: "arrow.clockwise")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(.ultraThinMaterial, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    ShareLink(item: backupURL) {
+                        Label("导出备份", systemImage: "square.and.arrow.up")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(.ultraThinMaterial, in: Capsule())
+                    }
                 }
             }
             if camera.isCapturing {
