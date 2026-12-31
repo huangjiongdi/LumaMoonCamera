@@ -281,7 +281,8 @@ struct CaptureTuning: Equatable, Codable {
     var highZoomEdgeBoost = true
     /// 锐化去噪：先降噪 → 超分 → 锐化 → 高保真重采样，真的走两段，不是开关摆设。
     var sharpDenoiseEnabled = true
-    /// 高倍率电子防抖：30× 以上自动多帧对齐融合，抵消手持抖动。
+    /// 高倍率防抖：5× 以上按下快门后多等一倍时间（0.4s → 0.8s）让硬件变焦与 OIS 停稳。
+    /// v2.4 起不再做多帧连拍融合——所有拍摄模式都是单帧，噪点全部由后处理链路解决。
     var highZoomEISEnabled = true
     /// 实时 AI 超清望远：30× 以上预览框上方胶囊，可随时开关。
     var realtimeSuperResEnabled = true
