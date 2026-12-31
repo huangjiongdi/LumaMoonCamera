@@ -7,13 +7,21 @@ struct MoonProcessingResult {
     let image: CGImage
     let moonDetected: Bool
     let framesFused: Int
+    /// True when the three frames were registered on the circle of the light source itself
+    /// (centre + radius) instead of a generic translational match.
+    let discRegistered: Bool
+    /// True when the crater / maria relief was synthesised procedurally. It is an effect, not a
+    /// record of the sensor, and every output path labels it as such.
+    let textureSynthesized: Bool
 }
 
+/// Fuses the three moon frames, registers them on the round light source, and (optionally) lays a
+/// procedural crater field on top so the disc reads as a moon instead of a white blob.
 final class MoonProcessor {
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
     private lazy var context = CIContext(options: [.workingColorSpace: colorSpace, .cacheIntermediates: false])
 
-    func process(images: [CGImage]) -> MoonProcessingResult? {
+    func process(images: [CGImage], synthesizeTexture: Bool = true) -> MoonProcessingResult? {
         guard let originalBase = images.first else { return nil }
         // Three full-resolution captures plus aligned copies can exceed the per-app memory limit.
         // Align and fuse at a bounded working size; the selected SR pipeline runs afterwards.
@@ -22,15 +30,30 @@ final class MoonProcessor {
             autoreleasepool { resized(image, scale: fusionScale) }
         }
         guard let base = prepared.first else { return nil }
+
+        let baseDisc = detectDisc(in: base)
         var fused = base
         var fusedCount = 1
+        var discRegistered = false
+        var disc = baseDisc
+
         if prepared.count > 1 {
             let baseRect = CGRect(x: 0, y: 0, width: base.width, height: base.height)
             var accumulated: CIImage?
             var successful: [CGImage] = [base]
-            for image in prepared.dropFirst() {
-                if image.width == base.width, image.height == base.height, let transform = alignmentTransform(base: base, floating: image) {
-                    successful.append(image.transformed(by: transform) ?? image)
+            var discAligned = 0
+            for image in prepared.dropFirst() where image.width == base.width && image.height == base.height {
+                var transform: CGAffineTransform?
+                if let baseDisc, let floatingDisc = detectDisc(in: image),
+                   let discTransform = MoonDiscAlignment.registration(base: baseDisc, floating: floatingDisc) {
+                    transform = discTransform
+                    discAligned += 1
+                } else if let fallback = alignmentTransform(base: base, floating: image) {
+                    // No usable disc (clouds, heavy glow): fall back to the generic translational match.
+                    transform = fallback
+                }
+                if let transform, let moved = image.transformed(by: transform) {
+                    successful.append(moved)
                 }
             }
             let weight = 1.0 / CGFloat(successful.count)
@@ -51,20 +74,43 @@ final class MoonProcessor {
             if let accumulated, let combined = context.createCGImage(accumulated, from: baseRect, format: .RGBA8, colorSpace: colorSpace) {
                 fused = combined
                 fusedCount = successful.count
+                discRegistered = discAligned > 0
             }
         }
-        if let moonRect = detectMoon(in: fused) {
-            let padded = paddedMoonRect(moonRect, image: fused)
+
+        var textureSynthesized = false
+        if let found = disc ?? detectDisc(in: fused) {
+            disc = found
+            if synthesizeTexture, found.radius > 12,
+               let textured = MoonTextureSynthesizer.synthesize(image: fused, disc: found, strength: textureStrength(for: found), colorSpace: colorSpace) {
+                fused = textured
+                textureSynthesized = true
+            }
+            let padded = paddedMoonRect(rect: discRect(found), image: fused)
             if let cropped = fused.cropping(to: padded) {
-                return MoonProcessingResult(image: cropped, moonDetected: true, framesFused: fusedCount)
+                return MoonProcessingResult(image: cropped, moonDetected: true, framesFused: fusedCount,
+                                            discRegistered: discRegistered, textureSynthesized: textureSynthesized)
             }
         }
-        return MoonProcessingResult(image: fused, moonDetected: false, framesFused: fusedCount)
+        return MoonProcessingResult(image: fused, moonDetected: false, framesFused: fusedCount,
+                                    discRegistered: discRegistered, textureSynthesized: textureSynthesized)
+    }
+
+    /// Bigger discs can carry more relief; a tiny far moon gets a gentler effect so the result does
+    /// not read as a plastic sticker.
+    private func textureStrength(for disc: MoonDisc) -> Double {
+        let relative = min(1, disc.radius / 220)
+        return 0.55 + 0.45 * Double(relative)
+    }
+
+    private func discRect(_ disc: MoonDisc) -> CGRect {
+        CGRect(x: disc.center.x - disc.radius, y: disc.center.y - disc.radius,
+               width: disc.radius * 2, height: disc.radius * 2)
     }
 
     private func alignmentTransform(base: CGImage, floating: CGImage) -> CGAffineTransform? {
         autoreleasepool {
-            let scale = min(1, 1024 / CGFloat(max(base.width, base.height)))
+            let scale = min(1, 800 / CGFloat(max(base.width, base.height)))
             guard let smallBase = resized(base, scale: scale),
                   let smallFloating = resized(floating, scale: scale) else { return nil }
             let request = VNTranslationalImageRegistrationRequest(targetedCGImage: smallBase, options: [:])
@@ -87,22 +133,26 @@ final class MoonProcessor {
         return context.createCGImage(scaled, from: CGRect(x: 0, y: 0, width: width, height: height), format: .RGBA8, colorSpace: colorSpace)
     }
 
-    private func detectMoon(in image: CGImage) -> CGRect? {
-        let size = 128
-        guard let context = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4, space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        context.interpolationQuality = .high
-        context.draw(image, in: CGRect(x: 0, y: 0, width: size, height: size))
-        guard let data = context.data else { return nil }
+    /// Finds the round light source and fits its circle. The fit uses the blob boundary, which gives
+    /// sub-pixel centres even when the disc is only a few hundred pixels across.
+    func detectDisc(in image: CGImage) -> MoonDisc? {
+        let size = 224
+        guard let bitmap = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8,
+                                     bytesPerRow: size * 4, space: colorSpace,
+                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        bitmap.interpolationQuality = .high
+        bitmap.draw(image, in: CGRect(x: 0, y: 0, width: size, height: size))
+        guard let data = bitmap.data else { return nil }
         let pixels = data.bindMemory(to: UInt8.self, capacity: size * size * 4)
         var visited = [Bool](repeating: false, count: size * size)
-        var best: (rect: CGRect, score: Double)?
+        var best: (points: [(Int, Int)], score: Double)?
 
         for start in 0..<(size * size) where !visited[start] {
             let offset = start * 4
             let r = Float(pixels[offset]), g = Float(pixels[offset + 1]), b = Float(pixels[offset + 2])
             let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
             let chroma = max(r, max(g, b)) - min(r, min(g, b))
-            if luminance < 175 || chroma > 95 { visited[start] = true; continue }
+            if luminance < 150 || chroma > 110 { visited[start] = true; continue }
             var stack = [start]
             var points: [(Int, Int)] = []
             var luminanceSum = 0.0
@@ -112,8 +162,7 @@ final class MoonProcessor {
                 points.append((x, y))
                 let p = index * 4
                 luminanceSum += Double(0.2126 * Float(pixels[p]) + 0.7152 * Float(pixels[p + 1]) + 0.0722 * Float(pixels[p + 2]))
-                let neighbors = [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)]
-                for (nx, ny) in neighbors where nx >= 0 && nx < size && ny >= 0 && ny < size {
+                for (nx, ny) in [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)] where nx >= 0 && nx < size && ny >= 0 && ny < size {
                     let next = ny * size + nx
                     if visited[next] { continue }
                     visited[next] = true
@@ -121,27 +170,59 @@ final class MoonProcessor {
                     let rr = Float(pixels[q]), gg = Float(pixels[q + 1]), bb = Float(pixels[q + 2])
                     let l = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb
                     let c = max(rr, max(gg, bb)) - min(rr, min(gg, bb))
-                    if l >= 165 && c <= 105 { stack.append(next) }
+                    if l >= 135 && c <= 120 { stack.append(next) }
                 }
             }
-            guard points.count >= 6, points.count < size * size / 3 else { continue }
+            guard points.count >= 24, points.count < size * size / 3 else { continue }
             let xs = points.map(\.0), ys = points.map(\.1)
             guard let minX = xs.min(), let maxX = xs.max(), let minY = ys.min(), let maxY = ys.max() else { continue }
             let width = maxX - minX + 1, height = maxY - minY + 1
             let aspect = Double(width) / Double(height)
             let fill = Double(points.count) / Double(width * height)
-            guard aspect > 0.48 && aspect < 2.1 && fill > 0.28 else { continue }
-            let centerDistance = hypot(Double(minX + maxX) / 2 - 64, Double(minY + maxY) / 2 - 64)
+            guard aspect > 0.45 && aspect < 2.2, fill > 0.24 else { continue }
+            let centerDistance = hypot(Double(minX + maxX) / 2 - Double(size) / 2, Double(minY + maxY) / 2 - Double(size) / 2)
             let mean = luminanceSum / Double(points.count)
-            let score = mean * sqrt(Double(points.count)) * fill / (1 + centerDistance / 180)
+            let score = mean * sqrt(Double(points.count)) * fill / (1 + centerDistance / 200)
             if score > best?.score ?? 0 {
-                let rect = CGRect(x: CGFloat(minX) / 128, y: CGFloat(minY) / 128, width: CGFloat(width) / 128, height: CGFloat(height) / 128)
-                best = (rect, score)
+                best = (points, score)
             }
         }
-        guard let normalized = best?.rect else { return nil }
-        // The downsampling context has a bottom-left coordinate system.
-        return CGRect(x: normalized.origin.x * CGFloat(image.width), y: (1 - normalized.origin.y - normalized.height) * CGFloat(image.height), width: normalized.width * CGFloat(image.width), height: normalized.height * CGFloat(image.height)).integral
+        guard let blob = best else { return nil }
+        let boundary = boundaryPoints(of: blob.points, size: size)
+        let scaleToImage = CGFloat(max(image.width, image.height)) / CGFloat(size)
+        // The bitmap has a bottom-left origin.
+        let convert: (CGPoint) -> CGPoint = { CGPoint(x: $0.x * scaleToImage,
+                                                     y: CGFloat(size) * scaleToImage - $0.y * scaleToImage) }
+        let candidates = boundary.map { convert(CGPoint(x: CGFloat($0.0) + 0.5, y: CGFloat($0.1) + 0.5)) }
+        if let fitted = MoonDiscAlignment.fit(points: candidates) {
+            let area = Int((CGFloat.pi * fitted.radius * fitted.radius).rounded())
+            return MoonDisc(center: fitted.center, radius: fitted.radius, area: max(area, blob.points.count))
+        }
+        // Circle fit rejected: fall back to the bounding box of the blob.
+        let xs = blob.points.map(\.0), ys = blob.points.map(\.1)
+        guard let minX = xs.min(), let maxX = xs.max(), let minY = ys.min(), let maxY = ys.max() else { return nil }
+        let center = convert(CGPoint(x: CGFloat(minX + maxX) / 2, y: CGFloat(minY + maxY) / 2))
+        let radius = CGFloat(maxX - minX + 1) * scaleToImage / 2
+        guard radius > 1 else { return nil }
+        return MoonDisc(center: center, radius: radius, area: blob.points.count)
+    }
+
+    private func boundaryPoints(of points: [(Int, Int)], size: Int) -> [CGPoint] {
+        var members = [Bool](repeating: false, count: size * size)
+        for point in points where point.0 >= 0 && point.0 < size && point.1 >= 0 && point.1 < size {
+            members[point.1 * size + point.0] = true
+        }
+        var result: [CGPoint] = []
+        for point in points {
+            let x = point.0, y = point.1
+            var edge = false
+            for (nx, ny) in [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)] {
+                if nx < 0 || nx >= size || ny < 0 || ny >= size { edge = true; break }
+                if !members[ny * size + nx] { edge = true; break }
+            }
+            if edge { result.append(CGPoint(x: CGFloat(x), y: CGFloat(y))) }
+        }
+        return result
     }
 
     private func paddedMoonRect(_ rect: CGRect, image: CGImage) -> CGRect {
