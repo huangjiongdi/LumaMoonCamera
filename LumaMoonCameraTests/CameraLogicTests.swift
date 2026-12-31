@@ -707,4 +707,49 @@ final class CameraLogicTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: camera.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: exported.path), "图库导出成片必须原样保留")
     }
+
+    // MARK: - v2.5（v2.4 补）· 默认单帧，多帧合成必须手动开；相册要能定位「最新一张」
+
+    func testMultiFrameFusionIsOffByDefaultSoCaptureStaysSingleFrame() {
+        // 用户明确要求「拍照模式不要多帧合成、跟 v2.2 一样」：默认必须是关的，
+        // 否则 CameraController 里的 count 会变成 5，快门又要多等一两秒。
+        XCTAssertFalse(CaptureTuning().multiFrameFusionEnabled)
+        XCTAssertTrue(CaptureTuning().keepAlbumCopyEnabled, "App 内相册默认保留成片，否则点缩略图看不到刚拍的")
+    }
+
+    func testMultiFrameFusionAndAlbumCopySurviveRoundTrip() throws {
+        var tuning = CaptureTuning()
+        tuning.multiFrameFusionEnabled = true
+        tuning.keepAlbumCopyEnabled = false
+        let data = try JSONEncoder().encode(tuning)
+        let decoded = try JSONDecoder().decode(CaptureTuning.self, from: data)
+        XCTAssertTrue(decoded.multiFrameFusionEnabled, "手动打开的多帧合成不能被记忆模式吃掉")
+        XCTAssertFalse(decoded.keepAlbumCopyEnabled)
+        XCTAssertEqual(decoded, tuning)
+    }
+
+    func testLegacySettingsWithoutMultiFrameFieldsDecodeWithSafeDefaults() throws {
+        // 模拟 v2.3 落盘的设置：完全没有 multiFrameFusionEnabled / keepAlbumCopyEnabled。
+        let legacy = """
+        {"exposureBias":-0.3,"manualExposureEnabled":false,"iso":100,"shutterSeconds":0.008,
+         "whiteBalanceKelvin":5500,"manualWhiteBalanceEnabled":false,"focusPosition":0.85,
+         "manualFocusEnabled":false,"sharpening":0.4,"noiseReduction":0.6,
+         "jpegInsteadOfHEIF":false,"detailLevel":0.55,"effortLevel":0.5,
+         "edgeSharpenLevel":0.7,"highZoomEdgeBoost":true,"sharpDenoiseEnabled":true,
+         "highZoomEISEnabled":true,"realtimeSuperResEnabled":true,"detailMixLevel":0.55}
+        """
+        let decoded = try JSONDecoder().decode(CaptureTuning.self, from: Data(legacy.utf8))
+        XCTAssertFalse(decoded.multiFrameFusionEnabled, "老设置升级后必须仍是单帧")
+        XCTAssertTrue(decoded.keepAlbumCopyEnabled)
+    }
+
+    func testAlbumMarkerFollowsTheLastWrittenFile() throws {
+        // 图库靠这个标记定位「最新一张」，排序只是兜底；标记必须能读能清。
+        let previous = PhotoBackupStore.latestFilename
+        defer { PhotoBackupStore.latestFilename = previous }
+        PhotoBackupStore.latestFilename = "LumaMoon_1700000000123_abcdef12.heic"
+        XCTAssertEqual(PhotoBackupStore.latestFilename, "LumaMoon_1700000000123_abcdef12.heic")
+        PhotoBackupStore.latestFilename = nil
+        XCTAssertNil(PhotoBackupStore.latestFilename)
+    }
 }
