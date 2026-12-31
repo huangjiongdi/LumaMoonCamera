@@ -356,11 +356,12 @@ actor PhotoProcessor {
 
     /// 极端裁切/设备数字变焦的噪点抑制量：倍率项 × 设置里那条"降噪强度"滑块。
     /// 抽成 static 是为了能被单元测试直接核验——用户反复说"滑条没用"，这一条必须可验。
+    /// 5× 默认约 0.68、20× 以上基本拉满；滑条仍是主控，同倍率下拉高一定更狠。
     static func noiseAmount(digitalReach: Double, noiseReduction: Double) -> Double {
         let reach = max(1, digitalReach)
         let slider = max(0, min(1, noiseReduction))
-        let base = 0.30 + log2(reach) * 0.30
-        return min(1, base * (0.55 + slider * 0.85))
+        let base = 0.26 + log2(reach) * 0.24
+        return min(1, base * (0.50 + slider * 0.75))
     }
 
     /// 边缘锐化（棱角）强度：滑杆 × 5× 以上自动加强，封顶 1。
