@@ -46,14 +46,19 @@ jobs:
           set -o pipefail
           # 镜像里的 iOS runtime 版本会变，按 simctl 里真实存在的设备名挑一台 iPhone 模拟器。
           xcrun simctl list devices available | head -20 || true
-          DEV_NAME=$(xcrun simctl list devices available | grep "iPhone" | sed 's/ ([0-9A-F-]\{36\}) ([^)]*)//' | sed 's/^ *//' | head -1)
-          echo "simulator device: $DEV_NAME"
-          if [ -z "$DEV_NAME" ]; then echo "no iOS simulator device available"; exit 1; fi
+          DEST_ID=$(xcodebuild -project LumaMoonCamera.xcodeproj -scheme LumaMoonCamera -showdestinations 2>&1 \
+            | grep -m1 -oE "id:[0-9A-Fa-f-]{36}" | head -1 | cut -d: -f2)
+          echo "simulator id: $DEST_ID"
+          if [ -z "$DEST_ID" ]; then
+            echo "no usable simulator destination; raw list follows:"
+            xcodebuild -project LumaMoonCamera.xcodeproj -scheme LumaMoonCamera -showdestinations 2>&1 | head -30
+            exit 1
+          fi
           xcodebuild test \
             -project LumaMoonCamera.xcodeproj \
             -scheme LumaMoonCamera \
             -configuration Debug \
-            -destination "platform=iOS Simulator,name=$DEV_NAME" \
+            -destination "platform=iOS Simulator,id=$DEST_ID" \
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             CODE_SIGNING_ALLOWED=NO \
             ONLY_ACTIVE_ARCH=YES > build.log 2>&1 || true
@@ -144,14 +149,19 @@ jobs:
         run: |
           set -o pipefail
           # 镜像里的 iOS runtime 版本会变，按 simctl 里真实存在的设备名挑一台 iPhone 模拟器。
-          DEV_NAME=$(xcrun simctl list devices available | grep "iPhone" | sed 's/ ([0-9A-F-]\{36\}) ([^)]*)//' | sed 's/^ *//' | head -1)
-          echo "simulator device: $DEV_NAME"
-          if [ -z "$DEV_NAME" ]; then echo "no iOS simulator device available"; exit 1; fi
+          DEST_ID=$(xcodebuild -project LumaMoonCamera.xcodeproj -scheme LumaMoonCamera -showdestinations 2>&1 \
+            | grep -m1 -oE "id:[0-9A-Fa-f-]{36}" | head -1 | cut -d: -f2)
+          echo "simulator id: $DEST_ID"
+          if [ -z "$DEST_ID" ]; then
+            echo "no usable simulator destination; raw list follows:"
+            xcodebuild -project LumaMoonCamera.xcodeproj -scheme LumaMoonCamera -showdestinations 2>&1 | head -30
+            exit 1
+          fi
           xcodebuild test \
             -project LumaMoonCamera.xcodeproj \
             -scheme LumaMoonCamera \
             -configuration Debug \
-            -destination "platform=iOS Simulator,name=$DEV_NAME" \
+            -destination "platform=iOS Simulator,id=$DEST_ID" \
             -derivedDataPath "$RUNNER_TEMP/ModelTestDerivedData" \
             CODE_SIGNING_ALLOWED=NO \
             ONLY_ACTIVE_ARCH=YES | cat
