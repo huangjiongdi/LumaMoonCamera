@@ -1,10 +1,20 @@
 import SwiftUI
 
+/// 半圆变焦轮盘。
+///
+/// 关键改动：轮盘自己持有 `localZoom`，不再 `@Binding` 到 `CameraController.displayZoom`。
+/// 上一版每帧把拖动结果写回 @Published 的倍率，`CameraRootView` 整棵树（取景框、九宫格、
+/// 状态行、档位行）每帧重建一次，滑到 5× 长焦交接点就直接把主线程堵死。
+/// 现在轮盘只动自己的小视图，倍率通过 onChange 交给 controller 让它落设备，不经过 SwiftUI 状态。
 struct ZoomRingView: View {
-    @Binding var zoom: CGFloat
+    let initialZoom: CGFloat
     let stops: [CGFloat]
     var snapToStops = false
+    var onChange: (CGFloat) -> Void = { _ in }
+    var onCommit: (CGFloat) -> Void = { _ in }
     var onDragStateChanged: (Bool) -> Void = { _ in }
+
+    @State private var localZoom: CGFloat = 1
     @State private var lastTick: Int?
     @State private var isDragging = false
 
@@ -14,41 +24,43 @@ struct ZoomRingView: View {
     var body: some View {
         GeometryReader { geometry in
             let width = min(geometry.size.width, 390)
-            // 圆心贴着下边缘，200°–340° 的半圆就完整落在可视区域里，弧形每一段都能拖动。
+            // 圆心贴着下边缘，200°–340° 的半圆完整落在可视区域里，弧形每一段都能拖。
             let center = CGPoint(x: geometry.size.width / 2, y: geometry.size.height - 10)
             let radius = min(width * 0.42, geometry.size.height - 22)
             ZStack {
                 Path { path in
-                    path.addArc(center: center, radius: radius, startAngle: .degrees(200), endAngle: .degrees(340), clockwise: false)
+                    path.addArc(center: center, radius: radius, startAngle: .degrees(200),
+                                endAngle: .degrees(340), clockwise: false)
                 }
                 .stroke(Color.white.opacity(0.22), style: StrokeStyle(lineWidth: 12, lineCap: .round))
 
                 Path { path in
-                    path.addArc(center: center, radius: radius, startAngle: .degrees(200), endAngle: .degrees(angle(for: zoom)), clockwise: false)
+                    path.addArc(center: center, radius: radius, startAngle: .degrees(200),
+                                endAngle: .degrees(angle(for: localZoom)), clockwise: false)
                 }
                 .stroke(Color.yellow, style: StrokeStyle(lineWidth: 3, lineCap: .round))
 
-                ForEach(Array(stops.enumerated()), id: \.offset) { index, stop in
+                ForEach(Array(stops.enumerated()), id: \.offset) { _, stop in
                     let point = point(for: stop, center: center, radius: radius - 23)
                     Text(label(stop))
-                        .font(.system(size: stops.count > 8 ? 9 : 11, weight: isCurrent(stop) ? .bold : .medium, design: .rounded))
+                        .font(.system(size: stops.count > 8 ? 9 : 11,
+                                      weight: isCurrent(stop) ? .bold : .medium, design: .rounded))
                         .foregroundStyle(isCurrent(stop) ? Color.yellow : Color.white.opacity(0.72))
                         .frame(width: 32, height: 22)
                         .background(Circle().fill(Color.black.opacity(isCurrent(stop) ? 0.65 : 0.18)))
                         .position(point)
-                        .onTapGesture { update(stop) }
+                        .onTapGesture { jump(to: stop) }
                 }
 
-                let thumb = point(for: zoom, center: center, radius: radius)
                 Circle()
                     .fill(Color.yellow)
                     .frame(width: 17, height: 17)
                     .overlay(Circle().stroke(Color.black.opacity(0.45), lineWidth: 2))
                     .shadow(color: .yellow.opacity(0.35), radius: 5)
-                    .position(thumb)
+                    .position(point(for: localZoom, center: center, radius: radius))
 
                 VStack(spacing: 0) {
-                    Text(displayZoom)
+                    Text(displayZoom(localZoom))
                         .font(.system(size: 26, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                     Text(snapToStops ? "原生光学档位" : "非线性变焦")
@@ -68,35 +80,28 @@ struct ZoomRingView: View {
                         }
                         let angle = angle(at: value.location, center: center)
                         let fraction = min(1, max(0, (angle - 200) / 140))
-                        let value = minimumZoom * pow(maximumZoom / minimumZoom, fraction)
-                        update(value)
+                        update(minimumZoom * pow(maximumZoom / minimumZoom, fraction))
                     }
                     .onEnded { _ in
-                        if let nearest = nearestStop(to: zoom), snapToStops || abs(log(nearest / zoom)) < 0.07 {
+                        if let nearest = nearestStop(to: localZoom),
+                           snapToStops || abs(log(nearest / localZoom)) < 0.07 {
                             update(nearest)
                         }
                         lastTick = nil
                         isDragging = false
+                        onCommit(localZoom)
                         onDragStateChanged(false)
                     }
             )
         }
         .frame(height: 190)
+        .onAppear { localZoom = min(maximumZoom, max(minimumZoom, initialZoom)) }
         .accessibilityLabel("变焦环")
-        .accessibilityValue(displayZoom)
-        .accessibilityAdjustableAction { direction in
-            guard let index = stops.firstIndex(where: { $0 >= zoom - 0.001 }) else { return }
-            switch direction {
-            case .increment: update(stops[min(stops.count - 1, index + 1)])
-            case .decrement: update(stops[max(0, index - 1)])
-            @unknown default: break
-            }
-        }
+        .accessibilityValue(displayZoom(localZoom))
     }
 
-    private var displayZoom: String {
-        if zoom < 10 { return String(format: "%.1f×", zoom) }
-        return String(format: "%.0f×", zoom)
+    private func displayZoom(_ value: CGFloat) -> String {
+        value < 10 ? String(format: "%.1f×", value) : String(format: "%.0f×", value)
     }
 
     private func label(_ value: CGFloat) -> String {
@@ -108,7 +113,7 @@ struct ZoomRingView: View {
     }
 
     private func isCurrent(_ stop: CGFloat) -> Bool {
-        abs(log(stop / zoom)) < 0.08
+        abs(log(stop / localZoom)) < 0.08
     }
 
     private func angle(for value: CGFloat) -> Double {
@@ -128,11 +133,19 @@ struct ZoomRingView: View {
         return min(340, max(200, degrees))
     }
 
+    private func jump(to stop: CGFloat) {
+        update(stop)
+        onCommit(localZoom)
+    }
+
     private func update(_ value: CGFloat) {
         let clamped = min(maximumZoom, max(minimumZoom, value))
         let target = snapToStops ? (nearestStop(to: clamped) ?? clamped) : clamped
-        zoom = target
-        if let nearest = stops.enumerated().min(by: { abs(log($0.element / target)) < abs(log($1.element / target)) }), abs(log(nearest.element / target)) < 0.07, nearest.offset != lastTick {
+        localZoom = target
+        onChange(target)
+        if let nearest = stops.enumerated().min(by: {
+            abs(log($0.element / target)) < abs(log($1.element / target))
+        }), abs(log(nearest.element / target)) < 0.07, nearest.offset != lastTick {
             CameraHaptics.zoomTick()
             lastTick = nearest.offset
         }
