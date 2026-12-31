@@ -377,7 +377,10 @@ final class CameraController: NSObject, ObservableObject {
             displayZoom: displayZoom,
             nativeZoom: nativeZoom
         )
-        let count = mode == .moon ? 3 : 1
+        // 5× 以上长焦单帧噪点就重，怎么超分都是一脸颗粒：开 EIS 时连拍三帧，
+        // 拍完在超分之前做配准平均，噪点和手持抖动一起被压下去（这是压噪最有效的一步）。
+        let wantsTeleBurst = mode != .moon && tuning.highZoomEISEnabled && max(displayZoom, nativeZoom) >= 5
+        let count = mode == .moon ? 3 : (wantsTeleBurst ? 3 : 1)
         captureTask?.cancel()
         captureTask = Task { [weak self] in
             guard let self else { return }
@@ -695,9 +698,10 @@ final class CameraController: NSObject, ObservableObject {
         let lens = plan.lens
         guard publishUI else { return }
         let sampling = samplingText(display: requested)
+        let native48Stop = (lens == .wide && abs(requested - 1) < 0.03)
+            || (lens == .ultraWide && abs(requested - 0.5) < 0.03)
         let highResStop = sessionMode != .moon
-            && lens == .wide
-            && abs(requested - 1) < 0.03
+            && native48Stop
             && highResCaptureFormat != nil
             && highResolutionVerified[requested] != false
         DispatchQueue.main.async {
@@ -775,9 +779,9 @@ final class CameraController: NSObject, ObservableObject {
         }
         dims.sort { area($0) < area($1) }
         zoomPhotoDimensions = dims.min { abs(area($0) - 12_000_000) < abs(area($1) - 12_000_000) }
-        // 48MP 只有主摄的传感器有；超广角与长焦物理上就是 12MP，这里不给它们挂 48MP 尺寸。
-        let isWide = device === physicalDevices[.wide]
-        highResolutionDimensions = isWide ? dims.last(where: { area($0) >= 40_000_000 }) : nil
+        // 不再写死"只有主摄才有 48MP"：iPhone 16 Pro Max 的超广角本身就是 48MP 传感器。
+        // 直接看这颗镜头自己报出来的 supportedMaxPhotoDimensions，有 40MP 以上就按 48MP 采样。
+        highResolutionDimensions = dims.last(where: { area($0) >= 40_000_000 })
         let zoomCandidates = device.formats.filter { format in
             guard let zoom = zoomPhotoDimensions else { return false }
             return format.supportedMaxPhotoDimensions.contains { $0.width == zoom.width && $0.height == zoom.height }
@@ -789,16 +793,14 @@ final class CameraController: NSObject, ObservableObject {
             baseCaptureFormat = zoomCandidates.filter { Self.isFullField($0) }
                 .max { $0.videoMaxZoomFactor < $1.videoMaxZoomFactor } ?? device.activeFormat
         }
-        highResCaptureFormat = isWide
-            ? device.formats
-                .filter { format in
-                    let size = format.formatDescription.dimensions
-                    let ratio = Double(size.width) / Double(max(1, size.height))
-                    return abs(ratio - 4.0 / 3.0) < 0.03
-                        && format.supportedMaxPhotoDimensions.contains { area($0) >= 40_000_000 }
-                }
-                .max { area($0.formatDescription.dimensions) < area($1.formatDescription.dimensions) }
-            : nil
+        highResCaptureFormat = device.formats
+            .filter { format in
+                let size = format.formatDescription.dimensions
+                let ratio = Double(size.width) / Double(max(1, size.height))
+                return abs(ratio - 4.0 / 3.0) < 0.03
+                    && format.supportedMaxPhotoDimensions.contains { area($0) >= 40_000_000 }
+            }
+            .max { area($0.formatDescription.dimensions) < area($1.formatDescription.dimensions) }
         captureFormatIsHighRes = false
         // 只有确认是全幅格式才切：切到裁剪格式会让取景框瞬间变糊，而且变焦范围也补不回来画质。
         if let base = baseCaptureFormat, Self.isFullField(base), device.activeFormat !== base {
@@ -854,12 +856,13 @@ final class CameraController: NSObject, ObservableObject {
               let zoomDims = zoomPhotoDimensions,
               high.width != zoomDims.width,
               let device = videoDeviceInput?.device else { return false }
-        // 只有锁定在主摄、且正好停在 1× 这一档，才真的能出 48MP 母版。
-        let isNativeStop = lockedLens == .wide && abs(display - 1) < 0.03
+        // 主摄停在 1×、超广角停在 0.5×，这两档都是各自镜头的原生视野，都能出 48MP 母版。
+        let isNativeStop = (lockedLens == .wide && abs(display - 1) < 0.03)
+            || (lockedLens == .ultraWide && abs(display - 0.5) < 0.03)
         guard isNativeStop, highResolutionVerified[display] != false,
               let highFormat = highResCaptureFormat,
               switchCaptureFormat(highFormat, device: device) else {
-            // 非主摄档位或没有可用的 48MP 格式：先回到变焦友好的 12MP 再拍。
+            // 非原生档位或没有可用的 48MP 格式：先回到变焦友好的 12MP 再拍。
             restoreBaseCaptureFormat(display: display)
             return false
         }
@@ -869,9 +872,10 @@ final class CameraController: NSObject, ObservableObject {
             try device.lockForConfiguration()
             let cap = min(device.activeFormat.videoMaxZoomFactor, device.maxAvailableVideoZoomFactor)
             let floorZoom = max(1, device.minAvailableVideoZoomFactor)
-            // 物理主摄的 1.0 就是它自己的光学视野，不需要再猜 constituent，直接落 1.0。
-            let applied = min(cap, max(floorZoom, display))
-            if abs(applied - display) <= 0.06 * max(0.5, display) {
+            // 设备变焦是"这颗镜头自己的倍数"：0.5× 落在超广角上就是 1.0，不能直接拿显示倍率当设备倍数。
+            let desiredNative = max(1, display / max(0.5, lockedLens.displayBase))
+            let applied = min(cap, max(floorZoom, desiredNative))
+            if abs(applied - desiredNative) <= 0.06 * max(0.5, desiredNative) {
                 device.videoZoomFactor = applied
                 ok = true
             }
@@ -953,14 +957,21 @@ final class CameraController: NSObject, ObservableObject {
         }
         switch lens {
         case .ultraWide:
-            return "采样 12MP · 原生超广角"
+            // 超广角不是"天生只能 12MP"：16 Pro Max 这颗是 48MP 传感器，按它能报出来的尺寸走。
+            guard highResolutionDimensions != nil, highResCaptureFormat != nil,
+                  abs(display - 0.5) < 0.03 else {
+                return "采样 12MP · 原生超广角 → 超分输出"
+            }
+            return highResolutionVerified[display] == false
+                ? "采样 12MP · 超广角 48MP 不可用 → 超分输出"
+                : "采样 48MP · 原生超广角"
         case .tele:
-            return "采样 12MP · 原生长焦"
+            return "采样 12MP · 原生长焦 → 超分输出"
         case .wide:
             guard highResolutionDimensions != nil, highResCaptureFormat != nil, abs(display - 1) < 0.03 else {
-                return "采样 12MP · 主摄"
+                return "采样 12MP · 主摄 → 超分输出"
             }
-            return highResolutionVerified[1] == false ? "采样 12MP · 主摄 48MP 不可用" : "采样 48MP · 原生主摄"
+            return highResolutionVerified[1] == false ? "采样 12MP · 主摄 48MP 不可用 → 超分输出" : "采样 48MP · 原生主摄"
         }
     }
 
