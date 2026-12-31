@@ -26,10 +26,16 @@ enum GalleryLibrary {
             .sorted { lhs, rhs in
                 let l = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
                 let r = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-                return l > r
+                if l != r { return l > r }
+                // 同一秒内连续写入（拍照 + 图库再处理）时按文件名兜底：文件名里带毫秒时间戳，
+                // 字典序就是先后序。只按修改时间排会在同秒里随机选，看起来就是"点开不是最新那张"。
+                return lhs.lastPathComponent > rhs.lastPathComponent
             }
             .map { GalleryItem(id: $0.lastPathComponent, url: $0) }
     }
+
+    /// 刚写入相册的那一张。图库打开时优先定位到它，而不是靠排序猜。
+    static var latestFilename: String? { PhotoBackupStore.latestFilename }
 }
 
 enum GalleryPipeline {
@@ -159,13 +165,24 @@ final class GalleryViewModel: ObservableObject {
     @Published var progress: Double = 0
     @Published var message: String?
 
-    func reload() {
+    /// 重新读盘。`preferLatest` 为真（每次打开图库）时直接定位到刚写进来的那张，
+    /// 修掉「点缩略图却看到上一张/旧照片」的毛病。
+    func reload(preferLatest: Bool = false) {
         items = GalleryLibrary.load()
-        if items.isEmpty {
+        guard !items.isEmpty else {
             selection = 0
-        } else {
-            selection = min(selection, items.count - 1)
+            return
         }
+        if preferLatest {
+            if let latest = GalleryLibrary.latestFilename,
+               let index = items.firstIndex(where: { $0.id == latest }) {
+                selection = index
+            } else {
+                selection = 0
+            }
+            return
+        }
+        selection = min(selection, items.count - 1)
     }
 
     func apply() {
@@ -239,7 +256,7 @@ struct GalleryView: View {
             .padding(.bottom, 8)
             if model.isProcessing { processingOverlay }
         }
-        .onAppear { model.reload() }
+        .onAppear { model.reload(preferLatest: true) }
         .preferredColorScheme(.dark)
     }
 
@@ -282,6 +299,8 @@ struct GalleryView: View {
             .tabViewStyle(.page(indexDisplayMode: .never))
             .background(Color.black)
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            // 文件列表一变就重建分页视图：否则 TabView 会缓存旧页，划到"最新"那页还是上一次的图像。
+            .id("\(model.items.count)|\(model.items.first?.id ?? "")")
         }
     }
 
