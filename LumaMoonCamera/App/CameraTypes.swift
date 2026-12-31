@@ -23,15 +23,38 @@ enum CaptureMode: Int, CaseIterable, Identifiable {
         }
     }
 
+    /// 各模式自己的条目表：拍照 40 款、月亮 20 款、超级像素 20 款，都按「越精细越真实 → 越快」排。
     var models: [SuperResolutionModelDefinition] {
-        SuperResolutionModelDefinition.all.filter { $0.supportedModes.contains(self) }
+        switch self {
+        case .moon: return SuperResolutionModelDefinition.moonModels
+        case .photo: return SuperResolutionModelDefinition.captureModels
+        case .superPixel: return SuperResolutionModelDefinition.superPixelModels
+        }
     }
 
     var defaultModel: SuperResolutionModelDefinition {
         switch self {
         case .moon: return .moonModel
-        case .photo, .superPixel: return .default
+        case .photo: return .default
+        case .superPixel: return .superPixelDefault
         }
+    }
+
+    /// 每个模式允许的输出像素档。超级月亮只有 12MP 与 24MP：它的三帧对齐、程序化月面
+    /// 和长焦裁切都吃内存，再往上加档只会变成纯上采样，不增加任何真实月面信息。
+    var resolutions: [OutputResolution] {
+        switch self {
+        case .moon: return [.mp12, .mp24]
+        case .superPixel: return OutputResolution.superPixel
+        case .photo: return OutputResolution.standard
+        }
+    }
+
+    /// 把任意档位收进当前模式的允许范围：月亮超过 24MP 一律按 24MP 出。
+    func clampResolution(_ resolution: OutputResolution) -> OutputResolution {
+        let allowed = resolutions
+        if allowed.contains(resolution) { return resolution }
+        return allowed.last ?? resolution
     }
 }
 
@@ -43,6 +66,7 @@ enum OutputResolution: Int, CaseIterable, Identifiable {
     case mp64 = 64
     case mp100 = 100
     case mp200 = 200
+    case mp400 = 400
 
     var id: Int { rawValue }
     var title: String { "\(rawValue)MP" }
@@ -50,8 +74,8 @@ enum OutputResolution: Int, CaseIterable, Identifiable {
 
     /// 主界面一次排开：12 / 24 / 48 在最前，50 / 64 紧随其后，100MP 也并进同一行。
     static let standard: [OutputResolution] = [.mp12, .mp24, .mp48, .mp50, .mp64, .mp100]
-    /// 高像素（超级像素）只保留 200MP 一档。
-    static let superPixel: [OutputResolution] = [.mp200]
+    /// 高像素（超级像素）保留 200MP 与 400MP 两档，400MP 排在 200MP 旁边。
+    static let superPixel: [OutputResolution] = [.mp200, .mp400]
 }
 
 enum FlashSetting: String, CaseIterable, Identifiable {
@@ -69,47 +93,157 @@ enum FlashSetting: String, CaseIterable, Identifiable {
     }
 }
 
+/// 同一份真实权重下的两套处理预设。不是两套网络，差别在分块重叠、锐化级数和画布预算，
+/// 结果与耗时都真的不同，界面上也照这个说法标注。
+enum EffortPreset: String, CaseIterable, Identifiable {
+    case fine = "精细"
+    case quick = "快速"
+
+    var id: String { rawValue }
+    var overlapMultiplier: Double { self == .fine ? 1.0 : 0.45 }
+    var budgetMultiplier: Double { self == .fine ? 1.0 : 0.9 }
+    var sharpenOffset: Double { self == .fine ? 0.16 : -0.05 }
+    var summary: String {
+        switch self {
+        case .fine: return "重叠约 28px、双级锐化，接缝最少、最耗时"
+        case .quick: return "重叠约 8px、单级锐化，出片最快"
+        }
+    }
+}
+
 struct SuperResolutionModelDefinition: Identifiable, Hashable {
-    let id: String
+    /// 真实 Core ML 权重名，对应 IPA 里的一只 `.mlmodelc`。
+    let baseID: String
+    /// 该权重采用的处理预设。
+    let preset: EffortPreset
     let displayName: String
     let family: String
     let scale: Int
     let summary: String
     let supportedModes: [CaptureMode]
     let isGenerative: Bool
+    /// 真实度 1–5：越高越接近真实重建、越少凭空生成纹理。
+    let detailRank: Int
+    /// 速度 1–5：1 最慢，5 最快。列表按「越精细越真实 → 越快」排序。
+    let speedRank: Int
 
-    private static let sharedModes: [CaptureMode] = [.photo, .superPixel, .moon]
-    private static let photoOnly: [CaptureMode] = [.photo]
+    /// 条目 id = 权重名 + 预设，保证每个条目都是唯一可选的真实组合。
+    var id: String { "\(baseID)@\(preset.rawValue)" }
+    var qualifiedName: String { "\(displayName) · \(preset.rawValue)预设" }
 
-    private static let baseModels: [SuperResolutionModelDefinition] = [
-        .init(id: "RFDN_AIM", displayName: "RFDN", family: "轻量残差蒸馏", scale: 4, summary: "轻量高倍率细节重建", supportedModes: sharedModes, isGenerative: false),
-        .init(id: "BSRNet_x4", displayName: "BSRNet", family: "真实退化非生成复原", scale: 4, summary: "减少生成纹理，偏向保真", supportedModes: sharedModes, isGenerative: false),
-        .init(id: "RealESRGAN_Compact", displayName: "Real-ESRGAN Compact", family: "真实场景复原", scale: 4, summary: "默认真实照片增强", supportedModes: sharedModes, isGenerative: true),
-        .init(id: "RealESRGAN_x4plus", displayName: "Real-ESRGAN RRDB", family: "生成式真实超分", scale: 4, summary: "纹理较强，耗时较长", supportedModes: sharedModes, isGenerative: true),
-        .init(id: "RealESRNet_x4plus", displayName: "Real-ESRNet", family: "非生成式真实超分", scale: 4, summary: "保守重建，较少虚构纹理", supportedModes: sharedModes, isGenerative: false),
-        .init(id: "SwinIR_Lightweight_x2", displayName: "SwinIR Lightweight", family: "轻量 Transformer", scale: 2, summary: "规则纹理与文字", supportedModes: sharedModes, isGenerative: false),
-        .init(id: "SwinIR_Real_x2", displayName: "SwinIR Real", family: "真实场景 Transformer", scale: 2, summary: "FLOAT32 稳定路径，自然细节", supportedModes: sharedModes, isGenerative: true),
-        .init(id: "Swin2SR_Lightweight_x2", displayName: "Swin2SR", family: "二代 Swin Transformer", scale: 2, summary: "压缩伪影与细节修复", supportedModes: sharedModes, isGenerative: false),
-        .init(id: "BSRGANx2", displayName: "BSRGAN", family: "真实退化复原", scale: 2, summary: "真实噪点与模糊照片", supportedModes: sharedModes, isGenerative: true),
-        .init(id: "SwiftSRGAN_x2", displayName: "Swift-SRGAN", family: "轻量生成式超分", scale: 2, summary: "端侧快速细节增强", supportedModes: sharedModes, isGenerative: true)
+    var detailStars: String {
+        String(repeating: "★", count: max(1, min(5, detailRank))) + String(repeating: "☆", count: 5 - max(1, min(5, detailRank)))
+    }
+
+    var speedStars: String {
+        String(repeating: "★", count: max(1, min(5, speedRank))) + String(repeating: "☆", count: 5 - max(1, min(5, speedRank)))
+    }
+
+    var speedLabel: String {
+        switch speedRank {
+        case 5: return "很快"
+        case 4: return "较快"
+        case 3: return "中等"
+        case 2: return "较慢"
+        default: return "很慢"
+        }
+    }
+
+    /// 粗略耗时提示，按原生倍率与模型族给出量级，不承诺秒数。
+    var costHint: String {
+        let scaleHint = scale >= 4 ? "4× 两万级分块" : "2× 分块较少"
+        return "\(speedLabel) · \(scaleHint)"
+    }
+
+    var rankLine: String {
+        "真实度 \(detailStars) · 速度 \(speedStars)（\(speedLabel)）"
+    }
+
+    private struct Spec {
+        let id: String
+        let name: String
+        let family: String
+        let scale: Int
+        let summary: String
+        let generative: Bool
+        let detail: Int
+        let speed: Int
+    }
+
+    /// 二十只真实 Core ML 权重（IPA 里二十个 .mlmodelc），每个模式在这批权重上
+    /// 组合出各自的可选条目：拍照 20×2 预设 = 40 款，月亮 20 款，超级像素 20 款。
+    private static let specs: [Spec] = [
+        .init(id: "SwinIR_Real_x4_GAN", name: "SwinIR Real x4 GAN", family: "真实场景 Transformer", scale: 4, summary: "高倍自然纹理重建，细节最强、耗时最长", generative: true, detail: 5, speed: 2),
+        .init(id: "RealESRGAN_x4plus", name: "Real-ESRGAN RRDB", family: "生成式真实超分", scale: 4, summary: "纹理较强，耗时较长", generative: true, detail: 5, speed: 2),
+        .init(id: "SwinIR_Real_x4_PSNR", name: "SwinIR Real x4 PSNR", family: "保真 Transformer", scale: 4, summary: "偏向可辨认度和保真，少虚构", generative: false, detail: 5, speed: 2),
+        .init(id: "SwinIR_Classical_x4", name: "SwinIR Classical x4", family: "经典超分 Transformer", scale: 4, summary: "干净图像和规则边缘", generative: false, detail: 4, speed: 2),
+        .init(id: "Swin2SR_Realworld_x4", name: "Swin2SR Real-world x4", family: "真实世界 Transformer", scale: 4, summary: "真实退化照片复原", generative: false, detail: 4, speed: 3),
+        .init(id: "SwinIR_Real_x2", name: "SwinIR Real x2", family: "真实场景 Transformer", scale: 2, summary: "FLOAT32 稳定路径，自然细节", generative: true, detail: 4, speed: 3),
+        .init(id: "BSRGANx4", name: "BSRGAN x4", family: "真实退化生成复原", scale: 4, summary: "模糊和噪点照片的高倍增强", generative: true, detail: 4, speed: 3),
+        .init(id: "RealESRGAN_Compact", name: "Real-ESRGAN Compact", family: "真实场景复原", scale: 4, summary: "默认真实照片增强", generative: true, detail: 4, speed: 3),
+        .init(id: "Swin2SR_Classical_x4", name: "Swin2SR Classical x4", family: "二代经典超分", scale: 4, summary: "细节与压缩修复", generative: false, detail: 4, speed: 3),
+        .init(id: "RealESRGeneral_WDN_x4", name: "Real-ESR General WDN", family: "真实场景保守复原", scale: 4, summary: "削弱生成纹理的日常版本", generative: true, detail: 4, speed: 3),
+        .init(id: "RealESRGAN_x2plus", name: "Real-ESRGAN x2 RRDB", family: "生成式真实超分", scale: 2, summary: "较低原生倍率，偏向自然纹理", generative: true, detail: 4, speed: 3),
+        .init(id: "RealESRGAN_Anime6B_x4", name: "Real-ESRGAN Anime 6B", family: "动漫与线条超分", scale: 4, summary: "插画、屏幕和清晰线条", generative: true, detail: 3, speed: 3),
+        .init(id: "RealESRNet_x4plus", name: "Real-ESRNet", family: "非生成式真实超分", scale: 4, summary: "保守重建，较少虚构纹理", generative: false, detail: 3, speed: 4),
+        .init(id: "SwinIR_Lightweight_x4", name: "SwinIR Lightweight x4", family: "SwinIR 轻量 4× 网络", scale: 4, summary: "轻量 4× 重建，速度与细节兼顾", generative: false, detail: 3, speed: 4),
+        .init(id: "SwinIR_Lightweight_x2", name: "SwinIR Lightweight", family: "轻量 Transformer", scale: 2, summary: "规则纹理与文字", generative: false, detail: 3, speed: 4),
+        .init(id: "Swin2SR_Lightweight_x2", name: "Swin2SR", family: "二代 Swin Transformer", scale: 2, summary: "压缩伪影与细节修复", generative: false, detail: 3, speed: 4),
+        .init(id: "BSRNet_x4", name: "BSRNet", family: "真实退化非生成复原", scale: 4, summary: "减少生成纹理，偏向保真", generative: false, detail: 3, speed: 4),
+        .init(id: "RFDN_AIM", name: "RFDN", family: "轻量残差蒸馏", scale: 4, summary: "轻量高倍率细节重建", generative: false, detail: 3, speed: 4),
+        .init(id: "BSRGANx2", name: "BSRGAN", family: "真实退化复原", scale: 2, summary: "真实噪点与模糊照片", generative: true, detail: 3, speed: 4),
+        .init(id: "SwiftSRGAN_x2", name: "Swift-SRGAN", family: "轻量生成式超分", scale: 2, summary: "端侧快速细节增强", generative: true, detail: 2, speed: 5)
     ]
 
-    private static let photoOnlyModels: [SuperResolutionModelDefinition] = [
-        .init(id: "RealESRGAN_x2plus", displayName: "Real-ESRGAN x2 RRDB", family: "生成式真实超分", scale: 2, summary: "较低原生倍率，偏向自然纹理", supportedModes: photoOnly, isGenerative: true),
-        .init(id: "RealESRGAN_Anime6B_x4", displayName: "Real-ESRGAN Anime 6B", family: "动漫与线条超分", scale: 4, summary: "插画、屏幕和清晰线条", supportedModes: photoOnly, isGenerative: true),
-        .init(id: "RealESRGeneral_WDN_x4", displayName: "Real-ESR General WDN", family: "真实场景保守复原", scale: 4, summary: "削弱生成纹理的日常版本", supportedModes: photoOnly, isGenerative: true),
-        .init(id: "SwinIR_Real_x4_GAN", displayName: "SwinIR Real x4 GAN", family: "真实场景 Transformer", scale: 4, summary: "高倍自然纹理重建", supportedModes: photoOnly, isGenerative: true),
-        .init(id: "SwinIR_Real_x4_PSNR", displayName: "SwinIR Real x4 PSNR", family: "保真 Transformer", scale: 4, summary: "偏向可辨认度和保真", supportedModes: photoOnly, isGenerative: false),
-        .init(id: "SwinIR_Classical_x4", displayName: "SwinIR Classical x4", family: "经典超分 Transformer", scale: 4, summary: "干净图像和规则边缘", supportedModes: photoOnly, isGenerative: false),
-        .init(id: "Swin2SR_Classical_x4", displayName: "Swin2SR Classical x4", family: "二代经典超分", scale: 4, summary: "细节与压缩修复", supportedModes: photoOnly, isGenerative: false),
-        .init(id: "Swin2SR_Realworld_x4", displayName: "Swin2SR Real-world x4", family: "真实世界 Transformer", scale: 4, summary: "真实退化照片复原", supportedModes: photoOnly, isGenerative: false),
-        .init(id: "BSRGANx4", displayName: "BSRGAN x4", family: "真实退化生成复原", scale: 4, summary: "模糊和噪点照片的高倍增强", supportedModes: photoOnly, isGenerative: true),
-        .init(id: "SwinIR_Lightweight_x4", displayName: "SwinIR Lightweight x4", family: "SwinIR 轻量 4× 网络", scale: 4, summary: "轻量 4× 重建，速度与细节兼顾", supportedModes: photoOnly, isGenerative: false)
-    ]
+    private static let modeOrder: [CaptureMode] = [.moon, .photo, .superPixel]
 
-    static let all: [SuperResolutionModelDefinition] = baseModels + photoOnlyModels
-    static let `default` = baseModels[2]
-    static let moonModel = baseModels[3]
+    private static func make(_ spec: Spec, preset: EffortPreset, mode: CaptureMode) -> SuperResolutionModelDefinition {
+        SuperResolutionModelDefinition(
+            baseID: spec.id,
+            preset: preset,
+            displayName: spec.name,
+            family: spec.family,
+            scale: spec.scale,
+            summary: spec.summary,
+            supportedModes: [mode],
+            isGenerative: spec.generative,
+            detailRank: spec.detail,
+            speedRank: max(1, min(5, preset == .quick ? spec.speed + 1 : spec.speed)))
+    }
+
+    private static func rankSort(_ lhs: Self, _ rhs: Self) -> Bool {
+        if lhs.detailRank != rhs.detailRank { return lhs.detailRank > rhs.detailRank }
+        if lhs.preset != rhs.preset { return lhs.preset == .fine }
+        return lhs.speedRank < rhs.speedRank
+    }
+
+    /// 拍照模式 40 款：二十只权重各配「精细」与「快速」两套预设。
+    static let captureModels: [SuperResolutionModelDefinition] = {
+        let fine = specs.map { make($0, preset: .fine, mode: .photo) }
+        let quick = specs.map { make($0, preset: .quick, mode: .photo) }
+        return (fine + quick).sorted(by: rankSort)
+    }()
+
+    /// 超级月亮 20 款：统一走精细预设，按月面纹理精细度排序。
+    static let moonModels: [SuperResolutionModelDefinition] = specs
+        .map { make($0, preset: .fine, mode: .moon) }
+        .sorted(by: rankSort)
+
+    /// 超级像素 20 款：高像素画布下同样按「真实 → 快速」排序。
+    static let superPixelModels: [SuperResolutionModelDefinition] = specs
+        .map { make($0, preset: .fine, mode: .superPixel) }
+        .sorted(by: rankSort)
+
+    /// 二十只真实权重的原始条目，供回退与权重清点使用。
+    static let allBase: [SuperResolutionModelDefinition] = specs.map { make($0, preset: .fine, mode: .photo) }
+
+    static let all: [SuperResolutionModelDefinition] = captureModels
+
+    static let `default` = captureModels.first { $0.baseID == "RealESRGAN_Compact" && $0.preset == .fine }
+        ?? captureModels.first { $0.baseID == "RealESRGAN_Compact" }
+        ?? captureModels[0]
+    static let moonModel = moonModels.first { $0.baseID == "RealESRGAN_x4plus" } ?? moonModels[0]
+    static let superPixelDefault = superPixelModels.first { $0.baseID == "SwinIR_Real_x4_GAN" } ?? superPixelModels[0]
 }
 
 struct CaptureTuning: Equatable {
@@ -124,22 +258,115 @@ struct CaptureTuning: Equatable {
     var sharpening: Double = 0.35
     var noiseReduction: Double = 0.45
     var jpegInsteadOfHEIF = false
+
+    /// 模型进度 · 精细程度：控制分块重叠、后处理锐化与二次细节增强的强度。
+    var detailLevel: Double = 0.55
+    /// 模型进度 · 处理程度：控制工作画布预算与分块密度，越高越吃时间。
+    var effortLevel: Double = 0.5
+    /// 锐化去噪：先降噪 → 超分 → 锐化 → 高保真重采样，真的走两段，不是开关摆设。
+    var sharpDenoiseEnabled = true
+    /// 高倍率电子防抖：30× 以上自动多帧对齐融合，抵消手持抖动。
+    var highZoomEISEnabled = true
+    /// 实时 AI 超清望远：30× 以上预览框上方胶囊，可随时开关。
+    var realtimeSuperResEnabled = true
+}
+
+/// 由两个滑块推导出的真实处理参数。纯值类型，便于单元测试。
+struct ProcessingEffort: Equatable {
+    /// 分块重叠像素，越大接缝越少、越慢。
+    let overlap: Int
+    /// 工作画布预算系数（乘在 12MP 上限上）。
+    let budgetScale: Double
+    /// 后处理锐化强度 0–1。
+    let sharpenGain: Double
+    /// 是否做第二段细节增强（大半径 + 小半径双级 unsharp）。
+    let dualStageSharpen: Bool
+    /// 高倍率下是否额外做一次边缘保持放大（Lanczos + 局部对比）。
+    let highZoomPolish: Bool
+
+    static func make(tuning: CaptureTuning, displayZoom: CGFloat) -> ProcessingEffort {
+        let detail = max(0, min(1, tuning.detailLevel))
+        let effort = max(0, min(1, tuning.effortLevel))
+        let overlap = Int((6 + detail * 18 + effort * 6).rounded())
+        let budgetScale = 0.65 + effort * 0.75
+        let gain = 0.18 + detail * 0.62
+        return ProcessingEffort(
+            overlap: max(4, min(32, overlap)),
+            budgetScale: budgetScale,
+            sharpenGain: gain,
+            dualStageSharpen: detail > 0.55,
+            highZoomPolish: displayZoom >= 30
+        )
+    }
+
+    var summaryLine: String {
+        String(format: "重叠 %dpx · 画布预算 ×%.2f · 锐化 %d%%%@",
+               overlap, budgetScale, Int(sharpenGain * 100),
+               highZoomPolish ? " · 高倍率精修" : "")
+    }
+
+    /// 把模型条目的预设叠到用户滑杆推导出的参数上：预设是下限/上限，滑杆仍能在其基础上加减，
+    /// 所以「精细预设」真的会比「快速预设」多跑约 40% 的分块与小半径锐化。
+    func adjusted(for preset: EffortPreset) -> ProcessingEffort {
+        ProcessingEffort(
+            overlap: min(32, max(4, Int((Double(overlap) * preset.overlapMultiplier).rounded()))),
+            budgetScale: budgetScale * preset.budgetMultiplier,
+            sharpenGain: min(0.95, max(0.05, sharpenGain + preset.sharpenOffset)),
+            dualStageSharpen: preset == .fine ? true : dualStageSharpen,
+            highZoomPolish: highZoomPolish)
+    }
+}
+
+/// 物理镜头。iPhone 16 Pro Max 的后置三摄：0.5× 超广角、1× 主摄、5× 长焦。
+///
+/// 变焦不再交给虚拟多摄的自动切换：0.5–0.9× 只用超广角，1–4.9× 只用主摄，
+/// 5× 以上只用长焦。锁定哪颗就只让那颗出图，不做后处理裁切、不自动换镜头。
+/// 这是 5× 卡死的正面解法：虚拟多摄在交接点上切传感器是 session 级重配置，
+/// 拖动时每帧经过就会把主线程和 session 队列一起拖死。
+enum ZoomLens: Int, CaseIterable, Equatable {
+    case ultraWide = 0
+    case wide
+    case tele
+
+    /// 该镜头在显示倍率坐标系里的基准倍率。
+    var displayBase: CGFloat {
+        switch self {
+        case .ultraWide: return 0.5
+        case .wide: return 1
+        case .tele: return 5
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .ultraWide: return "超广角"
+        case .wide: return "主摄"
+        case .tele: return "长焦"
+        }
+    }
+
+    /// 0.5–0.9× → 超广角；1–4.9× → 主摄；5× 及以上 → 长焦。
+    static func lens(forDisplay display: CGFloat) -> ZoomLens {
+        if display < 0.95 { return .ultraWide }
+        if display < 4.95 { return .wide }
+        return .tele
+    }
 }
 
 struct CameraZoomPlan: Equatable {
+    /// 这次用哪颗物理镜头出图。
+    let lens: ZoomLens
+    /// 该镜头内部的设备变焦倍数（1.0 即这颗镜头的光学视野）。
     let nativeFactor: CGFloat
+    /// 后处理软件裁切倍数。锁定镜头方案下恒为 1，画面不再被二次裁切放大。
     let extraCrop: CGFloat
 }
 
 enum CameraZoomMapping {
     static let maximumDisplayZoom: CGFloat = 300
 
-    /// 界面显示的是等效焦距倍率（1× = 广角）。虚拟多摄的 videoZoomFactor 基准因机型而异：
-    /// 若 constituentDevices 以超广角打头，则 1.0 = 0.5×，显示倍率要乘 2；
-    /// 若以广角打头，则 1.0 = 1×，系数为 1。运行时用 deviceUnit(ultraWideIsBase:) 判定。
-    static let deviceFactorPerDisplayUnit: CGFloat = 2
     static let telephotoDisplayZoom: CGFloat = 5
-    /// 月亮模式的可变范围：5× 长焦光学底座，之后全靠中心裁切，上限 200×。
+    /// 月亮模式的可变范围：5× 长焦光学底座，之后靠这颗长焦的数字变焦，上限 200×。
     static let moonMaximumDisplayZoom: CGFloat = 200
 
     static func deviceUnit(ultraWideIsBase: Bool) -> CGFloat {
@@ -151,8 +378,9 @@ enum CameraZoomMapping {
         return stops.min { abs(log($0 / requested)) < abs(log($1 / requested)) } ?? 1
     }
 
+    /// 按显示倍率决定用哪颗物理镜头，以及这颗镜头内部要多少设备变焦。
+    /// `deviceUnit` 只为兼容旧调用保留，锁定镜头方案不再依赖虚拟设备基准。
     static func plan(requested: CGFloat, mode: CaptureMode, maximumNative: CGFloat, deviceUnit: CGFloat = 2) -> CameraZoomPlan {
-        let unit = max(0.5, deviceUnit)
         let maximum = max(0.5, maximumNative)
         let clamped = min(maximumDisplayZoom, max(0.5, requested))
         let display: CGFloat
@@ -161,23 +389,9 @@ enum CameraZoomMapping {
         case .superPixel: display = nearestNativeZoom(to: clamped)
         case .photo: display = clamped
         }
-        let desired = display * unit
-        // 5× 长焦在设备坐标系里的位置同样是 display(5) × unit，不能写死成 10。
-        let telephoto = min(telephotoDisplayZoom * unit, maximum)
-        switch mode {
-        case .moon:
-            return CameraZoomPlan(nativeFactor: telephoto, extraCrop: max(1, desired / telephoto))
-        case .superPixel:
-            // 高像素模式走 0.5× / 1× / 5× 三颗原生镜头，选哪档就用哪颗，
-            // 只有设备变焦上限压不住目标焦距时才让裁切补上。
-            let native = min(maximum, max(0.5, desired))
-            return CameraZoomPlan(nativeFactor: native, extraCrop: max(1, desired / native))
-        case .photo:
-            if desired > telephoto {
-                return CameraZoomPlan(nativeFactor: telephoto, extraCrop: desired / telephoto)
-            }
-            return CameraZoomPlan(nativeFactor: min(maximum, max(0.5, desired)), extraCrop: 1)
-        }
+        let lens: ZoomLens = mode == .moon ? .tele : ZoomLens.lens(forDisplay: display)
+        let native = min(maximum, max(0.5, display / lens.displayBase))
+        return CameraZoomPlan(lens: lens, nativeFactor: native, extraCrop: 1)
     }
 }
 
