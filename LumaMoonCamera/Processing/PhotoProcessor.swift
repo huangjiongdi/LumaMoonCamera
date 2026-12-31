@@ -93,10 +93,22 @@ actor PhotoProcessor {
         // 于是高倍率的传感器噪点根本没有被预处理就直接进了超分网络——噪点被 4× 放大成斑点，
         // 再叠上后处理锐化，成片就是一层涂抹。这里按真实设备变焦倍数补上这一步去噪。
         let digitalReach = max(1, options.nativeZoom)
-        if options.tuning.sharpDenoiseEnabled, digitalReach >= 2 {
-            progress(0.1)
-            let amount = min(0.95, 0.28 + log2(Double(digitalReach)) * 0.24)
-            source = try denoiseForExtremeCrop(source, amount: amount)
+        if options.tuning.sharpDenoiseEnabled {
+            if digitalReach >= 2 {
+                progress(0.1)
+                let amount = min(0.95, 0.28 + log2(Double(digitalReach)) * 0.24)
+                source = try denoiseForExtremeCrop(source, amount: amount)
+            }
+            // v2.2 顺序固定为：先把噪点压掉 → 再把边缘锐化出棱角 → 最后才交给 AI 超清。
+            // 反过来（先超分再锐化）等于先把噪点放大再描边，超长焦永远是一片糊。
+            progress(0.11)
+            let boost = options.tuning.highZoomEdgeBoost
+                ? min(1.35, 1 + max(0, log2(Double(digitalReach))) * 0.16)
+                : 1
+            let edge = min(1, options.tuning.edgeSharpenLevel * boost)
+            if edge > 0.02 {
+                source = try edgeSharpen(source, amount: edge)
+            }
         }
         progress(0.12)
 
@@ -106,24 +118,26 @@ actor PhotoProcessor {
             processingTuning.noiseReduction = min(0.75, max(0.3, processingTuning.noiseReduction))
             processingTuning.sharpening = min(0.85, max(0.55, processingTuning.sharpening))
         } else if max(options.extraDigitalCrop, options.nativeZoom) > 4 {
-            // 高倍率数字变焦的输入本来就已经软了，噪点也重：降噪拉高、锐化压住，
-            // 交给超分网络做重建，别再靠 unsharp 去"描边"，那正是涂抹感的来源。
-            processingTuning.noiseReduction = min(0.85, max(0.55, processingTuning.noiseReduction + 0.2))
-            processingTuning.sharpening = min(0.35, max(0.12, processingTuning.sharpening * 0.6))
+            // 超长焦：降噪必须更狠，但锐化不能再往下压——压低锐化就是糊的直接原因。
+            // 边缘强度单独往上抬，半径保持很小，靠"棱角"而不是大半径 unsharp 去撑清晰度。
+            processingTuning.noiseReduction = min(0.9, max(0.6, processingTuning.noiseReduction + 0.25))
+            processingTuning.edgeSharpenLevel = min(1, max(0.55, processingTuning.edgeSharpenLevel + 0.15))
+            processingTuning.sharpening = min(0.7, max(0.35, processingTuning.sharpening))
         } else if options.nativeZoom >= 2 {
-            processingTuning.noiseReduction = min(0.8, max(0.45, processingTuning.noiseReduction + 0.1))
-            processingTuning.sharpening = min(0.45, max(0.18, processingTuning.sharpening * 0.8))
+            processingTuning.noiseReduction = min(0.85, max(0.5, processingTuning.noiseReduction + 0.15))
+            processingTuning.edgeSharpenLevel = min(1, max(0.5, processingTuning.edgeSharpenLevel + 0.08))
         }
         // 两个滑块推导真实参数；高倍率与月亮再额外加一档，保证纹理在高倍裁切后仍可辨认。
         var effort = ProcessingEffort.make(tuning: processingTuning, displayZoom: options.displayZoom)
         if options.mode == .moon || options.displayZoom >= 30 {
-            // 高倍率只加"精修"和细节回注，不再加锐化：硬锐化在软输入上只会把噪点描成一层油。
+            // 超长焦只补"精修"和细节回注，锐化强度不再打折：小半径锐化在降噪后的干净输入上
+            // 只会让轮廓更立，不会把噪点描成油。
             effort = ProcessingEffort(overlap: effort.overlap,
                                       budgetScale: effort.budgetScale,
-                                      sharpenGain: min(0.6, effort.sharpenGain + 0.04),
+                                      sharpenGain: min(0.8, effort.sharpenGain + 0.06),
                                       dualStageSharpen: false,
                                       highZoomPolish: true,
-                                      detailMix: min(0.45, effort.detailMix + 0.06))
+                                      detailMix: min(0.4, effort.detailMix + 0.04))
         }
         // 模型条目自带的预设：精细 = 更密的分块重叠 + 双级锐化，快速 = 更少分块。两者都真实生效。
         effort = effort.adjusted(for: options.model.preset)
@@ -341,10 +355,26 @@ actor PhotoProcessor {
         let source = CIImage(cgImage: image)
         let denoised = CIFilter(name: "CINoiseReduction", parameters: [
             kCIInputImageKey: source,
-            "inputNoiseLevel": 0.02 + 0.06 * amount,
-            "inputSharpness": 0.35
+            "inputNoiseLevel": 0.02 + 0.08 * amount,
+            "inputSharpness": 0.3
         ])?.outputImage ?? source
         guard let output = context.createCGImage(denoised, from: source.extent) else { return image }
+        return output
+    }
+
+    /// 边缘锐化：超分之前做的"棱角"增强。半径压得很小（0.8px），强度可以拉高，
+    /// 所以轮廓会立起来但不会出现大半径 unsharp 那种一圈白边；同时只加一点点对比，
+    /// 让边缘两侧的明暗差更硬，看起来是"有棱有角"而不是被抹平。
+    private func edgeSharpen(_ image: CGImage, amount: Double) throws -> CGImage {
+        let source = CIImage(cgImage: image)
+        var ci = source.applyingFilter("CIUnsharpMask", parameters: [
+            kCIInputRadiusKey: 0.8,
+            kCIInputIntensityKey: min(0.95, 0.3 + amount * 0.75)
+        ])
+        ci = ci.applyingFilter("CIColorControls", parameters: [
+            kCIInputContrastKey: 1 + 0.06 * amount
+        ])
+        guard let output = context.createCGImage(ci, from: source.extent) else { return image }
         return output
     }
 
@@ -376,7 +406,7 @@ actor PhotoProcessor {
             case .macro: modeName = "super-macro"
             case .moon: modeName = "moon"
             }
-            let comment = "LumaMoonCamera | mode=\(modeName) | model=\(options.model.id) | engine=\(usedModel ? "coreml" : "compatibility-fallback") | displayZoom=\(String(format: "%.3f", Double(options.displayZoom)))x | nativeZoom=\(String(format: "%.3f", Double(options.nativeZoom)))x | softwareCrop=\(String(format: "%.3f", Double(options.extraDigitalCrop)))x | output=\(image.width)x\(image.height) | frames=\(options.frameCount) | detail=\(options.model.isGenerative ? "estimated-generative" : "estimated-conservative") | detailLevel=\(Int(options.tuning.detailLevel * 100)) | effortLevel=\(Int(options.tuning.effortLevel * 100)) | sharpDenoise=\(options.tuning.sharpDenoiseEnabled ? "on" : "off") | highZoomEIS=\(options.tuning.highZoomEISEnabled ? "on" : "off") | moonRelief=\(syntheticMoon ? "synthetic-procedural-not-sensor-data" : "none")"
+            let comment = "LumaMoonCamera | mode=\(modeName) | model=\(options.model.id) | engine=\(usedModel ? "coreml" : "compatibility-fallback") | displayZoom=\(String(format: "%.3f", Double(options.displayZoom)))x | nativeZoom=\(String(format: "%.3f", Double(options.nativeZoom)))x | softwareCrop=\(String(format: "%.3f", Double(options.extraDigitalCrop)))x | output=\(image.width)x\(image.height) | frames=\(options.frameCount) | detail=\(options.model.isGenerative ? "estimated-generative" : "estimated-conservative") | detailLevel=\(Int(options.tuning.detailLevel * 100)) | effortLevel=\(Int(options.tuning.effortLevel * 100)) | sharpDenoise=\(options.tuning.sharpDenoiseEnabled ? "on" : "off") | order=denoise>edgeSharpen>superres>detailReinject | edgeSharpen=\(Int(options.tuning.edgeSharpenLevel * 100)) | highZoomEdgeBoost=\(options.tuning.highZoomEdgeBoost ? "on" : "off") | highZoomEIS=\(options.tuning.highZoomEISEnabled ? "on" : "off") | moonRelief=\(syntheticMoon ? "synthetic-procedural-not-sensor-data" : "none")"
 
             var metadata = options.sourceMetadata
             var tiff = metadata[kCGImagePropertyTIFFDictionary as String] as? [String: Any] ?? [:]
