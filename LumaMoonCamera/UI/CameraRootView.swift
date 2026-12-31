@@ -93,19 +93,19 @@ struct CameraRootView: View {
     }
 
     private var resolutionPicker: some View {
-        // 主界面一行排开 12 / 24 / 48 / 50 / 64 / 100；高像素模式是 200MP 与 400MP 两档。
-        HStack(spacing: 5) {
-            ForEach(camera.mode == .superPixel ? OutputResolution.superPixel : OutputResolution.standard) { resolution in
-                let selected = camera.mode == .superPixel ? camera.superResolution == resolution : camera.standardResolution == resolution
+        // 一行排开「当前模式允许」的档位：拍照 12/24/48/50/64/100，超级像素 200/400，
+        // 超级微距从 12 一路到 200。超级月亮在它自己的档位条里选 12/24。
+        HStack(spacing: 4) {
+            ForEach(camera.mode.resolutions) { resolution in
+                let selected = selectedResolution == resolution
                 Button {
-                    if camera.mode == .superPixel { camera.superResolution = resolution }
-                    else { camera.standardResolution = resolution }
+                    applyResolution(resolution)
                     CameraHaptics.zoomTick()
                 } label: {
                     Text(resolution.title)
                         .font(.system(size: 12, weight: .semibold, design: .rounded))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.72)
+                        .minimumScaleFactor(0.6)
                         .foregroundStyle(selected ? Color.black : Color.white)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 6)
@@ -116,6 +116,22 @@ struct CameraRootView: View {
             }
         }
         .frame(height: 32)
+    }
+
+    private var selectedResolution: OutputResolution {
+        switch camera.mode {
+        case .superPixel: return camera.superResolution
+        case .macro: return camera.macroResolution
+        default: return camera.standardResolution
+        }
+    }
+
+    private func applyResolution(_ resolution: OutputResolution) {
+        switch camera.mode {
+        case .superPixel: camera.superResolution = resolution
+        case .macro: camera.macroResolution = resolution
+        default: camera.standardResolution = resolution
+        }
     }
 
     private var preview: some View {
