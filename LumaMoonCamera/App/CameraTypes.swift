@@ -285,6 +285,45 @@ struct CaptureTuning: Equatable, Codable {
     var highZoomEISEnabled = true
     /// 实时 AI 超清望远：30× 以上预览框上方胶囊，可随时开关。
     var realtimeSuperResEnabled = true
+
+    /// 全默认参数 init：既能写 `CaptureTuning()`，也能按名字挑几项覆盖（预览、图库回处理、测试都在用）。
+    init(exposureBias: Float = -0.3,
+         manualExposureEnabled: Bool = false,
+         iso: Float = 100,
+         shutterSeconds: Double = 1.0 / 120.0,
+         whiteBalanceKelvin: Float = 5500,
+         manualWhiteBalanceEnabled: Bool = false,
+         focusPosition: Float = 0.85,
+         manualFocusEnabled: Bool = false,
+         sharpening: Double = 0.35,
+         noiseReduction: Double = 0.45,
+         jpegInsteadOfHEIF: Bool = false,
+         detailLevel: Double = 0.55,
+         effortLevel: Double = 0.5,
+         edgeSharpenLevel: Double = 0.62,
+         highZoomEdgeBoost: Bool = true,
+         sharpDenoiseEnabled: Bool = true,
+         highZoomEISEnabled: Bool = true,
+         realtimeSuperResEnabled: Bool = true) {
+        self.exposureBias = exposureBias
+        self.manualExposureEnabled = manualExposureEnabled
+        self.iso = iso
+        self.shutterSeconds = shutterSeconds
+        self.whiteBalanceKelvin = whiteBalanceKelvin
+        self.manualWhiteBalanceEnabled = manualWhiteBalanceEnabled
+        self.focusPosition = focusPosition
+        self.manualFocusEnabled = manualFocusEnabled
+        self.sharpening = sharpening
+        self.noiseReduction = noiseReduction
+        self.jpegInsteadOfHEIF = jpegInsteadOfHEIF
+        self.detailLevel = detailLevel
+        self.effortLevel = effortLevel
+        self.edgeSharpenLevel = edgeSharpenLevel
+        self.highZoomEdgeBoost = highZoomEdgeBoost
+        self.sharpDenoiseEnabled = sharpDenoiseEnabled
+        self.highZoomEISEnabled = highZoomEISEnabled
+        self.realtimeSuperResEnabled = realtimeSuperResEnabled
+    }
 }
 
 extension CaptureTuning {
