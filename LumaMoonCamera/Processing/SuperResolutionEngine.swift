@@ -19,7 +19,7 @@ final class SuperResolutionEngine {
         resolution: OutputResolution,
         model definition: SuperResolutionModelDefinition,
         tuning: CaptureTuning,
-        effort: ProcessingEffort,
+        effort: ProcessingEffort = ProcessingEffort.make(tuning: CaptureTuning(), displayZoom: 1),
         preDenoise: Bool = false,
         progress: @escaping (Double) -> Void
     ) throws -> CGImage {
