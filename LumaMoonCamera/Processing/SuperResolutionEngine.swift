@@ -67,8 +67,8 @@ final class SuperResolutionEngine {
         var ci = CIImage(cgImage: image)
         let extent = ci.extent
         if effort.sharpenGain > 0.02 || tuning.sharpening > 0.02 || tuning.edgeSharpenLevel > 0.02 {
-            // v2.2：上限抬到 0.68，半径仍锁在 0.6——只让轮廓变硬（有棱有角），不给白边留空间。
-            let fine = min(0.68, 0.12 + effort.sharpenGain * 0.4
+            // v2.2：上限抬到 0.78，半径仍锁在 0.6——只让轮廓变硬（有棱有角），不给白边留空间。
+            let fine = min(0.78, 0.12 + effort.sharpenGain * 0.4
                            + tuning.sharpening * 0.2 + tuning.edgeSharpenLevel * 0.22)
             ci = ci.applyingFilter("CIUnsharpMask", parameters: [
                 kCIInputRadiusKey: 0.6,
