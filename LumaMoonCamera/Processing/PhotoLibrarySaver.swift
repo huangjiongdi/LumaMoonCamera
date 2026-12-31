@@ -29,8 +29,11 @@ enum PhotoSaveError: LocalizedError {
 /// 3301 不是一条路能解决的错误：它可能是权限档位、UTI/文件扩展名推断、元数据、
 /// PhotoKit 服务暂时不可用，或者资源本身被判定无效。所以这里不再"最多试 4 次就放弃"，
 /// 而是排一条完整的尝试链，逐条换通道、换授权档位、换容器格式、换同步/异步 API，
-/// 只要有一条通过就算成功。全部失败时照片仍然完整躺在 App 内的「清月照片」，
-/// 画质不降级、尺寸不缩水——用户要求的是"内存不够慢一点都行，质量必须完美"。
+/// 只要有一条通过就算成功。
+///
+/// v2.3 起**不再在拍照后无条件保留原图**：正常路径只往系统相册写一份，沙盒里不留副本。
+/// 只有整条链全败、照片确实还没进相册时，才落一次兜底副本并把「重试存相册 / 导出备份」
+/// 露出来——这样既有"无论如何强制存进相册"，又不会每拍一张都在手机上多占一份原图。
 enum PhotoLibrarySaver {
     private struct SaveAttempt {
         let label: String
@@ -42,8 +45,6 @@ enum PhotoLibrarySaver {
     }
 
     static func save(data: Data, jpegFallback: (() -> Data?)? = nil) async -> PhotoSaveOutcome {
-        // 第一件事：无条件先在沙盒里落一份完整母版，后面相册怎么折腾都不会丢照片。
-        let local = try? PhotoBackupStore.save(data: data)
         let isJPEG = data.starts(with: [0xFF, 0xD8])
         var lastError: String?
         var permissionBlocked = 0
@@ -85,12 +86,15 @@ enum PhotoLibrarySaver {
                 } else {
                     try await saveViaTemporaryFile(attempt.data, isJPEG: attempt.isJPEG)
                 }
-                return PhotoSaveOutcome(warning: nil, backupURL: local, savedToLibrary: true)
+                // 写进相册了就是成功，沙盒里不放任何副本。
+                return PhotoSaveOutcome(warning: nil, backupURL: nil, savedToLibrary: true)
             } catch {
                 lastError = "\(attempt.label)：\(describe(error))"
             }
         }
 
+        // 六条通道全败：这时候才落一份完整母版（原尺寸、原画质、不压缩），让照片不至于丢。
+        let local = try? PhotoBackupStore.save(data: data)
         if permissionBlocked >= queue.count {
             return PhotoSaveOutcome(warning: permissionNote(backupURL: local),
                                     backupURL: local,
@@ -98,7 +102,7 @@ enum PhotoLibrarySaver {
         }
         let detail = lastError.map { "（\($0)）" } ?? ""
         let backupNote = local == nil
-            ? "App 内备份也写入失败，请检查可用存储空间"
+            ? "兜底副本也写入失败，请检查可用存储空间"
             : "照片已完整存入 App 内「清月照片」（原尺寸、原画质，没有压缩），可在「文件」App 打开，或点下方按钮再存一次"
         return PhotoSaveOutcome(warning: "系统相册写入失败\(detail)；\(backupNote)",
                                 backupURL: local,
@@ -226,17 +230,54 @@ enum PhotoLibrarySaver {
 }
 
 enum PhotoBackupStore {
+    /// 拍照兜底副本的文件名前缀。图库「再增强」导出的成片用别的命名，绝不能被这里误删。
+    static let cameraBackupPrefix = "LumaMoon_"
+
     static func save(data: Data, directory: URL? = nil, filename: String? = nil) throws -> URL {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let directory = directory ?? documents.appendingPathComponent("清月照片", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let isJPEG = data.starts(with: [0xFF, 0xD8])
-        let filename = filename ?? "LumaMoon_\(Int(Date().timeIntervalSince1970 * 1000))_\(UUID().uuidString.prefix(8))"
+        let filename = filename ?? "\(cameraBackupPrefix)\(Int(Date().timeIntervalSince1970 * 1000))_\(UUID().uuidString.prefix(8))"
         let url = directory.appendingPathComponent("\(filename).\(isJPEG ? "jpg" : "heic")")
         try data.write(to: url, options: .atomic)
         guard let values = try? url.resourceValues(forKeys: [.fileSizeKey]), values.fileSize == data.count else {
             throw ProcessingError.encodingFailed
         }
         return url
+    }
+
+    /// 拍照兜底副本的数量与占用字节数，给设置页显示"内存占用"。
+    static func cameraBackupStats(directory: URL? = nil) -> (count: Int, bytes: Int) {
+        let directory = directory ?? defaultDirectory
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: [.fileSizeKey], options: [.skipsHiddenFiles]
+        ) else { return (0, 0) }
+        var count = 0
+        var bytes = 0
+        for file in files where file.lastPathComponent.hasPrefix(cameraBackupPrefix) {
+            count += 1
+            bytes += (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+        }
+        return (count, bytes)
+    }
+
+    /// 清掉拍照兜底副本，图库导出成片原样保留。返回删除个数。
+    @discardableResult
+    static func clearCameraBackups(directory: URL? = nil) -> Int {
+        let directory = directory ?? defaultDirectory
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+        ) else { return 0 }
+        var removed = 0
+        for file in files where file.lastPathComponent.hasPrefix(cameraBackupPrefix) {
+            if (try? FileManager.default.removeItem(at: file)) != nil { removed += 1 }
+        }
+        return removed
+    }
+
+    static var defaultDirectory: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("清月照片", isDirectory: true)
     }
 }
