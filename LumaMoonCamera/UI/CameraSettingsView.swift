@@ -7,21 +7,49 @@ struct CameraSettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("超分模型 · \(camera.mode.title) \(camera.mode.models.count) 款") {
-                    Picker("模型", selection: $camera.selectedModel) {
-                        ForEach(camera.mode.models) { model in
-                            Text("\(model.qualifiedName) · \(model.rankLine)").tag(model)
+                Section("记忆模式") {
+                    Toggle("记忆上一次的全部设置", isOn: $camera.rememberSettings)
+                        .onChange(of: camera.rememberSettings) { _ in
+                            camera.persistSettings()
                         }
+                    Text("开着：模式、像素档、四个模式各自的模型、曝光/白平衡/对焦、模型进度两条滑杆、锐化去噪、电子防抖、实时超清、闪光、九宫格、定时全部原样留到下次打开。关掉即停止记录，并清掉已经存下的那份。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button(role: .destructive) {
+                        camera.resetToDefaults()
+                    } label: {
+                        Label("恢复默认设置", systemImage: "arrow.counterclockwise")
                     }
-                    .pickerStyle(.menu)
+                    Text("恢复默认会把上面所有项恢复成出厂值（拍照 24MP、超级像素 200MP、超级微距 48MP、Real-ESRGAN Compact 模型），并清空记忆。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Section("超分模型 · \(camera.mode.title) \(camera.mode.models.count) 款") {
+                    // 不再用 Picker 菜单：菜单宽度固定，「真实度 ★★★★★ · 速度 ★★★☆☆」这类长标注
+                    // 会被直接截断。改成进二级列表，一行两行都能完整读完。
+                    NavigationLink {
+                        ModelPickerList(mode: camera.mode, selection: $camera.selectedModel)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(camera.selectedModel.qualifiedName)
+                                .font(.subheadline.weight(.semibold))
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(camera.selectedModel.rankLine)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.vertical, 2)
+                    }
                     Text("\(camera.selectedModel.family) · \(camera.selectedModel.scale)× 原生倍率")
                         .font(.caption)
-                    Text(camera.selectedModel.rankLine)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                     Text(camera.selectedModel.summary)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     if camera.mode == .moon {
                         Text(camera.selectedModel.isGenerative ? "当前为生成式模型：环形山等细节属于模型推测，不是真实月面测量。需要保守结果可选择 Real-ESRNet。" : "当前为保守模型：较少生成纹理，但不会保证显现传感器未记录的细节。")
                             .font(.caption)
@@ -51,10 +79,11 @@ struct CameraSettingsView: View {
                 }
 
                 Section("锐化去噪") {
-                    Toggle("锐化去噪（先降噪 → 超分 → 锐化 → 再超分）", isOn: $camera.tuning.sharpDenoiseEnabled)
-                    Text("开启后出片顺序固定为：先做降噪压掉高倍率放大的彩噪，再跑一次 AI 超分，然后按精细程度锐化，最后再做一次超分补齐锐化后的边缘。关闭则只跑单段超分，噪点会跟着一起被放大。")
+                    Toggle("锐化去噪（去噪 → 超分 → 锐化 → 细节回注）", isOn: $camera.tuning.sharpDenoiseEnabled)
+                    Text("出片顺序：按真实设备变焦倍数先降噪压掉放大的彩噪 → 跑一次 AI 超分 → 温和锐化（强度上限已下调，避免光晕）→ 把真实像素的高频分量按比例混回结果（这一步专门压涂抹感）→ Lanczos 上采样到目标像素。关掉则只跑单段超分，噪点会跟图一起被放大，5× 以上会明显发糊。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 Section("高倍率防抖") {
@@ -154,5 +183,47 @@ struct CameraSettingsView: View {
 
     private var shutterLabel: String {
         camera.tuning.shutterSeconds < 1 ? "1/\(max(1, Int(1 / camera.tuning.shutterSeconds)))s" : "\(camera.tuning.shutterSeconds)s"
+    }
+}
+
+/// 模型二级列表：每行完整显示条目名、真实度、速度与用途，长文本自动换行，绝不截断。
+struct ModelPickerList: View {
+    let mode: CaptureMode
+    @Binding var selection: SuperResolutionModelDefinition
+
+    var body: some View {
+        List {
+            ForEach(mode.models) { model in
+                Button {
+                    selection = model
+                } label: {
+                    HStack(alignment: .top, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(model.qualifiedName)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(model.rankLine)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text("\(model.summary) · \(model.scale)× 原生倍率")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 4)
+                        Image(systemName: model.id == selection.id ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(model.id == selection.id ? Color.accentColor : Color.secondary)
+                            .padding(.top, 2)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .listStyle(.plain)
+        .navigationTitle("\(mode.title) 模型")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
