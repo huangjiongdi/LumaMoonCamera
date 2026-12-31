@@ -26,6 +26,8 @@ final class CameraController: NSObject, ObservableObject {
     @Published var showGrid = true
     @Published var timerSeconds = 0
     @Published var tuning = CaptureTuning()
+    /// 记忆模式：开启后所有拍摄参数与选择在下次打开应用时原样恢复。
+    @Published var rememberSettings = true
     @Published private(set) var displayZoom: CGFloat = 1
     @Published private(set) var nativeZoom: CGFloat = 1
     @Published private(set) var extraDigitalCrop: CGFloat = 1
@@ -99,6 +101,7 @@ final class CameraController: NSObject, ObservableObject {
 
     override init() {
         super.init()
+        restorePersistedSettings()
         NotificationCenter.default.addObserver(self, selector: #selector(sessionRuntimeError(_:)), name: .AVCaptureSessionRuntimeError, object: session)
         NotificationCenter.default.addObserver(self, selector: #selector(sessionWasInterrupted(_:)), name: .AVCaptureSessionWasInterrupted, object: session)
         NotificationCenter.default.addObserver(self, selector: #selector(sessionInterruptionEnded(_:)), name: .AVCaptureSessionInterruptionEnded, object: session)
@@ -138,6 +141,7 @@ final class CameraController: NSObject, ObservableObject {
 
     func applicationDidEnterBackground() {
         UIApplication.shared.isIdleTimerDisabled = false
+        persistSettings()
         sessionQueue.async {
             if self.session.isRunning { self.session.stopRunning() }
             DispatchQueue.main.async { self.isSessionRunning = false }
@@ -174,6 +178,7 @@ final class CameraController: NSObject, ObservableObject {
         }
         // 模式切换后重新评估实时超清：月亮模式不接，拍照与超高倍率接。
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.updateRealtimeSuperResIfNeeded() }
+        persistSettings()
     }
 
     /// 拖动中调用：只落设备与预览层，绝不写 @Published，SwiftUI 一次都不重建。
@@ -250,6 +255,89 @@ final class CameraController: NSObject, ObservableObject {
     func setFlash() {
         flash.cycle()
         CameraHaptics.zoomTick()
+        persistSettings()
+    }
+
+    /// 主界面像素档位直接从界面上选，走这个方法而不是各属性赋值，
+    /// 这样每次点档位都会落盘，下次打开还是这一档。
+    func selectResolution(_ resolution: OutputResolution) {
+        let clamped = mode.clampResolution(resolution)
+        switch mode {
+        case .superPixel: superResolution = clamped
+        case .macro: macroResolution = clamped
+        default: standardResolution = clamped
+        }
+        persistSettings()
+    }
+
+    // MARK: - 记忆模式
+
+    private func restorePersistedSettings() {
+        guard let saved = CameraSettingsStore.load() else { return }
+        rememberSettings = saved.remember
+        guard saved.remember else { return }
+        tuning = saved.tuning
+        flash = FlashSetting(rawValue: saved.flashRaw) ?? .auto
+        showGrid = saved.showGrid
+        timerSeconds = saved.timerSeconds
+        if let restoredMode = CaptureMode(rawValue: saved.modeRaw) { mode = restoredMode }
+        standardResolution = OutputResolution(rawValue: saved.standardResolutionRaw) ?? .mp24
+        superResolution = OutputResolution(rawValue: saved.superResolutionRaw) ?? .mp200
+        macroResolution = OutputResolution(rawValue: saved.macroResolutionRaw) ?? .mp48
+        let storedModel = saved.modelIDs["\(mode.rawValue)"]
+        selectedModel = CameraSettingsStore.model(id: storedModel, for: mode) ?? mode.defaultModel
+        // 各模式的模型记忆一起恢复，切模式时直接命中上次那只。
+        for candidate in CaptureMode.allCases {
+            if let stored = saved.modelIDs["\(candidate.rawValue)"],
+               let model = CameraSettingsStore.model(id: stored, for: candidate) {
+                selectedModels[candidate] = model
+            }
+        }
+    }
+
+    func persistSettings() {
+        var modelIDs: [String: String] = [:]
+        for (modeKey, model) in selectedModels { modelIDs["\(modeKey.rawValue)"] = model.id }
+        modelIDs["\(mode.rawValue)"] = selectedModel.id
+        let payload = PersistedCameraSettings(
+            remember: rememberSettings,
+            tuning: tuning,
+            modeRaw: mode.rawValue,
+            standardResolutionRaw: standardResolution.rawValue,
+            superResolutionRaw: superResolution.rawValue,
+            macroResolutionRaw: macroResolution.rawValue,
+            modelIDs: modelIDs,
+            flashRaw: flash.rawValue,
+            showGrid: showGrid,
+            timerSeconds: timerSeconds)
+        CameraSettingsStore.save(payload)
+        if !rememberSettings { CameraSettingsStore.clear() }
+    }
+
+    /// 恢复默认设置：清掉记忆、参数回到出厂值，界面立刻可见。
+    func resetToDefaults() {
+        CameraSettingsStore.clear()
+        tuning = CaptureTuning()
+        mode = .photo
+        standardResolution = .mp24
+        superResolution = .mp200
+        macroResolution = .mp48
+        selectedModel = CaptureMode.photo.defaultModel
+        selectedModels.removeAll()
+        flash = .auto
+        showGrid = true
+        timerSeconds = 0
+        rememberSettings = true
+        resetZoomRequests()
+        let value = tuning
+        sessionQueue.async {
+            self.sessionMode = .photo
+            self.applyDeviceTuning(value)
+            self.setZoomInternal(1)
+        }
+        persistSettings()
+        statusMessage = "已恢复默认设置"
+        CameraHaptics.saved()
     }
 
     func updateExposureBias(_ value: Float) {
@@ -259,6 +347,7 @@ final class CameraController: NSObject, ObservableObject {
 
     func applyTuning() {
         let value = tuning
+        persistSettings()
         sessionQueue.async { self.applyDeviceTuning(value) }
     }
 
@@ -417,7 +506,14 @@ final class CameraController: NSObject, ObservableObject {
                     $0.width == zoom.width && $0.height == zoom.height
                 }
             }
-            baseCaptureFormat = zoomCandidates.max { $0.videoMaxZoomFactor < $1.videoMaxZoomFactor } ?? device.activeFormat
+            // 取景框清晰度的关键是 activeFormat 的采集视野：只挑 formatDescription 已经是全幅
+            // （≥8MP）的格式。以前按 videoMaxZoomFactor 最大来挑，会选到 1080p 一类的裁剪视频格式
+            // ——变焦范围是大了，但预览层拿到的就是裁切后的低分辨率画面，看起来就是一片糊。
+            let fullField = zoomCandidates.filter { Self.isFullField($0) }
+            baseCaptureFormat = fullField.max { $0.videoMaxZoomFactor < $1.videoMaxZoomFactor }
+                ?? fullField.first
+                ?? zoomCandidates.max { $0.videoMaxZoomFactor < $1.videoMaxZoomFactor }
+                ?? device.activeFormat
             highResCaptureFormat = device.formats
                 .filter { format in
                     let size = format.formatDescription.dimensions
@@ -687,6 +783,12 @@ final class CameraController: NSObject, ObservableObject {
             return format.supportedMaxPhotoDimensions.contains { $0.width == zoom.width && $0.height == zoom.height }
         }
         baseCaptureFormat = zoomCandidates.max { $0.videoMaxZoomFactor < $1.videoMaxZoomFactor } ?? device.activeFormat
+        // 同样只挑全幅格式：超广角与长焦上最容易出现「高变焦倍率的裁剪格式」，
+        // 一旦切过去预览就变成低分辨率裁切画面。
+        if let locked = baseCaptureFormat, !Self.isFullField(locked) {
+            baseCaptureFormat = zoomCandidates.filter { Self.isFullField($0) }
+                .max { $0.videoMaxZoomFactor < $1.videoMaxZoomFactor } ?? device.activeFormat
+        }
         highResCaptureFormat = isWide
             ? device.formats
                 .filter { format in
@@ -698,7 +800,8 @@ final class CameraController: NSObject, ObservableObject {
                 .max { area($0.formatDescription.dimensions) < area($1.formatDescription.dimensions) }
             : nil
         captureFormatIsHighRes = false
-        if let base = baseCaptureFormat, device.activeFormat !== base {
+        // 只有确认是全幅格式才切：切到裁剪格式会让取景框瞬间变糊，而且变焦范围也补不回来画质。
+        if let base = baseCaptureFormat, Self.isFullField(base), device.activeFormat !== base {
             if (try? device.lockForConfiguration()) != nil {
                 device.activeFormat = base
                 device.unlockForConfiguration()
@@ -939,6 +1042,12 @@ final class CameraController: NSObject, ObservableObject {
         Int(dimensions.width) * Int(dimensions.height)
     }
     private func area(_ dimensions: CMVideoDimensions) -> Int { Self.area(dimensions) }
+
+    /// 全幅视野格式：formatDescription 本身就有 8MP 以上，预览层拿到的就是完整传感器视野。
+    private static func isFullField(_ format: AVCaptureDevice.Format) -> Bool {
+        let dims = format.formatDescription.dimensions
+        return Int(dims.width) * Int(dims.height) >= 8_000_000
+    }
 
     @objc private func sessionRuntimeError(_ notification: Notification) {
         sessionQueue.async {
