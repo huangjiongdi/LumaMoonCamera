@@ -89,6 +89,15 @@ actor PhotoProcessor {
                 source = try denoiseForExtremeCrop(source, amount: min(0.9, 0.35 + effectiveCrop / 24))
             }
         }
+        // 锁定物理镜头之后，5× 以上的"裁切"由设备自己的数字变焦完成，extraDigitalCrop 恒为 1，
+        // 于是高倍率的传感器噪点根本没有被预处理就直接进了超分网络——噪点被 4× 放大成斑点，
+        // 再叠上后处理锐化，成片就是一层涂抹。这里按真实设备变焦倍数补上这一步去噪。
+        let digitalReach = max(1, options.nativeZoom)
+        if options.tuning.sharpDenoiseEnabled, digitalReach >= 2 {
+            progress(0.1)
+            let amount = min(0.95, 0.28 + log2(digitalReach) * 0.24)
+            source = try denoiseForExtremeCrop(source, amount: amount)
+        }
         progress(0.12)
 
         let model = options.model
@@ -96,20 +105,25 @@ actor PhotoProcessor {
         if options.mode == .moon {
             processingTuning.noiseReduction = min(0.75, max(0.3, processingTuning.noiseReduction))
             processingTuning.sharpening = min(0.85, max(0.55, processingTuning.sharpening))
-        } else if options.extraDigitalCrop > 4 {
-            // Extreme crops need conservative denoising and stronger edge readability, without
-            // claiming that synthesized texture is sensor-recorded detail.
-            processingTuning.noiseReduction = min(0.75, max(0.35, processingTuning.noiseReduction))
-            processingTuning.sharpening = min(0.8, max(0.45, processingTuning.sharpening))
+        } else if max(options.extraDigitalCrop, options.nativeZoom) > 4 {
+            // 高倍率数字变焦的输入本来就已经软了，噪点也重：降噪拉高、锐化压住，
+            // 交给超分网络做重建，别再靠 unsharp 去"描边"，那正是涂抹感的来源。
+            processingTuning.noiseReduction = min(0.85, max(0.55, processingTuning.noiseReduction + 0.2))
+            processingTuning.sharpening = min(0.35, max(0.12, processingTuning.sharpening * 0.6))
+        } else if options.nativeZoom >= 2 {
+            processingTuning.noiseReduction = min(0.8, max(0.45, processingTuning.noiseReduction + 0.1))
+            processingTuning.sharpening = min(0.45, max(0.18, processingTuning.sharpening * 0.8))
         }
         // 两个滑块推导真实参数；高倍率与月亮再额外加一档，保证纹理在高倍裁切后仍可辨认。
         var effort = ProcessingEffort.make(tuning: processingTuning, displayZoom: options.displayZoom)
         if options.mode == .moon || options.displayZoom >= 30 {
+            // 高倍率只加"精修"和细节回注，不再加锐化：硬锐化在软输入上只会把噪点描成一层油。
             effort = ProcessingEffort(overlap: effort.overlap,
                                       budgetScale: effort.budgetScale,
-                                      sharpenGain: min(0.95, effort.sharpenGain + 0.12),
-                                      dualStageSharpen: true,
-                                      highZoomPolish: true)
+                                      sharpenGain: min(0.6, effort.sharpenGain + 0.04),
+                                      dualStageSharpen: false,
+                                      highZoomPolish: true,
+                                      detailMix: min(0.45, effort.detailMix + 0.06))
         }
         // 模型条目自带的预设：精细 = 更密的分块重叠 + 双级锐化，快速 = 更少分块。两者都真实生效。
         effort = effort.adjusted(for: options.model.preset)
@@ -119,7 +133,8 @@ actor PhotoProcessor {
         do {
             output = try engine.process(source, resolution: options.resolution, model: model,
                                         tuning: processingTuning, effort: effort,
-                                        preDenoise: sharpDenoise, progress: { value in
+                                        preDenoise: sharpDenoise, detailSource: source,
+                                        progress: { value in
                 progress(0.12 + value * 0.78)
             })
             didUseModel = true
@@ -134,6 +149,7 @@ actor PhotoProcessor {
                 if let image = try? engine.process(source, resolution: options.resolution,
                                                    model: alternative, tuning: processingTuning,
                                                    effort: effort, preDenoise: sharpDenoise,
+                                                   detailSource: source,
                                                    progress: { value in progress(0.12 + value * 0.78) }) {
                     recovered = image
                     recoveredName = alternative.displayName
@@ -220,7 +236,7 @@ actor PhotoProcessor {
             warning = [cropNote, warning].compactMap { $0 }.joined(separator: "；")
         }
         if sharpDenoise {
-            warning = [warning, "锐化去噪已执行：去噪 → \(model.displayName) 超分 → 锐化 → 高保真重采样（\(effort.summaryLine)）"]
+            warning = [warning, "锐化去噪已执行：裁切对齐 → 去噪 → \(model.displayName) 超分 → 温和锐化 → 真实细节回注 → Lanczos 上采样（\(effort.summaryLine)）"]
                 .compactMap { $0 }.joined(separator: "；")
         }
         if fusedZoomFrames > 1 {
@@ -290,6 +306,21 @@ actor PhotoProcessor {
         let budget = Int(ProcessInfo.processInfo.physicalMemory) / 2
         guard byteCount < budget else { return nil }
         guard width * 4 < Int(Int32.max) else { return nil }
+        // 200MP 以内一律 Lanczos：双线性会把超分刚重建出来的边缘再糊一次，成片就有涂抹感。
+        // 400MP 这种画布 Lanczos 需要额外中间缓冲，内存吃紧时退回高质量双线性更稳。
+        if width * height <= 210_000_000 {
+            let scale = CGFloat(width) / CGFloat(image.width)
+            let scaled = CIImage(cgImage: image)
+                .applyingFilter("CILanczosScaleTransform", parameters: [
+                    kCIInputScaleKey: scale,
+                    kCIInputAspectRatioKey: 1
+                ])
+                .clampedToExtent()
+            if let out = context.createCGImage(scaled, from: CGRect(x: 0, y: 0, width: width, height: height),
+                                               format: .RGBA8, colorSpace: colorSpace) {
+                return out
+            }
+        }
         guard let canvas = CGContext(
             data: nil,
             width: width,
