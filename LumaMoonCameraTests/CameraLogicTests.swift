@@ -39,7 +39,24 @@ final class CameraLogicTests: XCTestCase {
     }
 
     func testModeOrderSupportsHorizontalSwipe() {
-        XCTAssertEqual(CaptureMode.allCases, [.moon, .photo, .superPixel])
+        XCTAssertEqual(CaptureMode.allCases, [.moon, .photo, .superPixel, .macro])
+    }
+
+    /// 超级微距整段只锁超广角：0.5× 到 60× 都不换镜头、不做软件裁切。
+    func testMacroLocksUltraWideAcrossItsWholeRange() {
+        XCTAssertEqual(CameraZoomMapping.plan(requested: 0.5, mode: .macro, maximumNative: 16),
+                       CameraZoomPlan(lens: .ultraWide, nativeFactor: 1, extraCrop: 1))
+        XCTAssertEqual(CameraZoomMapping.plan(requested: 2, mode: .macro, maximumNative: 16),
+                       CameraZoomPlan(lens: .ultraWide, nativeFactor: 4, extraCrop: 1))
+        // 60× 除以 0.5× 底座 = 120×，超出设备上限就收到上限，仍然留在超广角。
+        XCTAssertEqual(CameraZoomMapping.plan(requested: 60, mode: .macro, maximumNative: 16),
+                       CameraZoomPlan(lens: .ultraWide, nativeFactor: 16, extraCrop: 1))
+        XCTAssertEqual(CaptureMode.macro.zoomStops.first ?? 0, 0.5)
+        XCTAssertEqual(CaptureMode.macro.zoomStops.last ?? 0, 60)
+        XCTAssertEqual(CaptureMode.macro.resolutions.first, .mp12)
+        XCTAssertEqual(CaptureMode.macro.resolutions.last, .mp200)
+        XCTAssertFalse(CaptureMode.macro.resolutions.contains(.mp400))
+        XCTAssertEqual(CaptureMode.macro.models.count, CaptureMode.photo.models.count)
     }
 
     func testFallbackImagePipelineProducesRequestedPixels() throws {
