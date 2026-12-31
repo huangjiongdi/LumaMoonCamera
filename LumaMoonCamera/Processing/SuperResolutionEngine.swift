@@ -67,9 +67,10 @@ final class SuperResolutionEngine {
         var ci = CIImage(cgImage: image)
         let extent = ci.extent
         if effort.sharpenGain > 0.02 || tuning.sharpening > 0.02 || tuning.edgeSharpenLevel > 0.02 {
-            // v2.2：上限抬到 0.78，半径仍锁在 0.6——只让轮廓变硬（有棱有角），不给白边留空间。
-            let fine = min(0.78, 0.12 + effort.sharpenGain * 0.4
-                           + tuning.sharpening * 0.2 + tuning.edgeSharpenLevel * 0.22)
+            // 上限抬到 0.88，半径仍锁 0.6——只让轮廓变硬（有棱有角），不给白边留空间。
+            // 输入已经过"双级降噪 + 边缘掩膜锐化"，这里再小半径收尾不会把噪点描出来。
+            let fine = min(0.88, 0.12 + effort.sharpenGain * 0.42
+                           + tuning.sharpening * 0.2 + tuning.edgeSharpenLevel * 0.26)
             ci = ci.applyingFilter("CIUnsharpMask", parameters: [
                 kCIInputRadiusKey: 0.6,
                 kCIInputIntensityKey: fine
@@ -98,10 +99,15 @@ final class SuperResolutionEngine {
         return output
     }
 
-    /// 把真实低分辨率图按比例混回超分结果。这是压涂抹感的直接手段：生成式网络凭空补出来的
-    /// 纹理再漂亮也不是传感器记录的，混入真实像素能保住颗粒与边缘走向，而不是一层蜡烛表面。
+    /// 把真实（低分辨率）像素按**边缘掩膜**混回超分结果。
+    ///
+    /// 这一步是压涂抹感的直接手段，但混法很关键：早期版本是全图按 alpha 叠一层 Lanczos 放大图，
+    /// 等于给整幅画重新套一层低通，平坦区被泡软、边缘也没立起来——那正是"一层涂抹"的成因。
+    /// 现在只在真实图梯度强的地方（真有棱角的轮廓）混真实像素，平坦区 100% 保留模型的去噪结果，
+    /// 于是"干净"和"有棱有角"能同时拿到。
     private func injectRealDetail(base: CIImage, detail: CGImage, extent: CGRect, mix: Double) -> CIImage? {
-        guard detail.width > 0, detail.height > 0, extent.width > 0 else { return nil }
+        let strength = max(0, min(0.92, mix))
+        guard detail.width > 0, detail.height > 0, extent.width > 0, strength > 0.002 else { return nil }
         let scale = extent.width / CGFloat(detail.width)
         guard scale.isFinite, scale > 0 else { return nil }
         let upscaled = CIImage(cgImage: detail)
@@ -111,11 +117,24 @@ final class SuperResolutionEngine {
             ])
             .clampedToExtent()
             .cropped(to: extent)
-        let tinted = upscaled.applyingFilter("CIColorMatrix", parameters: [
-            "inputAVector": CIVector(x: 0, y: 0, z: 0, w: CGFloat(max(0, min(0.6, mix))))
-        ])
-        return tinted.applyingFilter("CISourceOverCompositing", parameters: [
-            kCIInputBackgroundImageKey: base
+        // 掩膜：真实图的边缘梯度 → 灰度 → 把最大混合比例缩到 strength。
+        let mask = upscaled.applyingFilter("CIEdges", parameters: ["inputIntensity": 2.2])
+            .applyingFilter("CIMaximumComponent")
+            .applyingFilter("CIColorControls", parameters: [
+                kCIInputContrastKey: 1.8,
+                kCIInputBrightnessKey: 0.05
+            ])
+            .applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: CGFloat(strength), y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: CGFloat(strength), z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: CGFloat(strength), w: 0),
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1)
+            ])
+            .cropped(to: extent)
+        // inputImage = 真实放大图（上游），background = 超分结果，mask 亮的地方取真实图。
+        return upscaled.applyingFilter("CIBlendWithMask", parameters: [
+            kCIInputBackgroundImageKey: base,
+            kCIInputMaskImageKey: mask
         ])
     }
 
@@ -137,11 +156,23 @@ final class SuperResolutionEngine {
 
     private func denoise(_ image: CGImage, strength: Double) throws -> CGImage {
         let source = CIImage(cgImage: image)
-        let filtered = source.applyingFilter("CINoiseReduction", parameters: [
-            "inputNoiseLevel": 0.02 + 0.075 * strength,
-            "inputSharpness": 0.4
+        let extent = source.extent
+        var filtered = source
+        // 高倍率输入常带孤立彩噪/斑点，先中值拔掉，否则 4× 超分会把它们放大成"芝麻"。
+        if strength > 0.55 {
+            filtered = filtered.applyingFilter("CIMedianFilter")
+        }
+        filtered = filtered.applyingFilter("CINoiseReduction", parameters: [
+            "inputNoiseLevel": min(0.1, 0.02 + 0.08 * strength),
+            "inputSharpness": 0.08
         ])
-        guard let output = context.createCGImage(filtered, from: source.extent, format: .RGBA8, colorSpace: colorSpace) else {
+        if strength > 0.75 {
+            filtered = filtered.applyingFilter("CINoiseReduction", parameters: [
+                "inputNoiseLevel": min(0.1, 0.06 + 0.04 * strength),
+                "inputSharpness": 0.03
+            ])
+        }
+        guard let output = context.createCGImage(filtered.cropped(to: extent), from: extent, format: .RGBA8, colorSpace: colorSpace) else {
             return image
         }
         return output
@@ -292,10 +323,10 @@ final class SuperResolutionEngine {
         // border, which can destabilize transformer/GAN models on tiny high-zoom crops.
         image = image.transformed(by: CGAffineTransform(translationX: 0, y: CGFloat(tileSize - tile.height)))
         image = image.clampedToExtent().cropped(to: canvas)
-        // 先降噪：高倍率更狠一点，把会被 4× 放大的彩噪先压掉。
+        // 先降噪：滑杆直接决定强度，sharpness 压到 0.1 —— 把噪点当细节"保住"正是颗粒来源。
         image = image.applyingFilter("CINoiseReduction", parameters: [
-            "inputNoiseLevel": 0.006 + tuning.noiseReduction * 0.03,
-            "inputSharpness": 0.25
+            "inputNoiseLevel": min(0.1, 0.01 + tuning.noiseReduction * 0.075),
+            "inputSharpness": 0.1
         ])
         // 再锐化出棱角，然后才送网络。降噪之后边缘已经干净，这时小半径强锐化得到的是硬轮廓；
         // 半径固定 0.55px，避免大半径 unsharp 把边缘糊成一圈白边。
