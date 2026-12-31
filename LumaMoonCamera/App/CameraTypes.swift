@@ -423,7 +423,9 @@ struct ProcessingEffort: Equatable {
         return ProcessingEffort(
             overlap: max(4, min(32, overlap)),
             budgetScale: budgetScale,
-            sharpenGain: min(0.78, gain),
+            // 上限抬到 0.9：用户明确要"锐化拉、有棱有角"。仍留 0.1 的余量给收尾锐化，
+            // 避免两层锐化叠满把边缘推出白边。
+            sharpenGain: min(0.9, gain),
             dualStageSharpen: detail > 0.55 && displayZoom < 5,
             highZoomPolish: displayZoom >= 30,
             detailMix: displayZoom >= 10 ? 0.3 : (displayZoom >= 5 ? 0.26 : 0.16))
@@ -441,7 +443,7 @@ struct ProcessingEffort: Equatable {
         ProcessingEffort(
             overlap: min(32, max(4, Int((Double(overlap) * preset.overlapMultiplier).rounded()))),
             budgetScale: budgetScale * preset.budgetMultiplier,
-            sharpenGain: min(0.8, max(0.35, sharpenGain + preset.sharpenOffset)),
+            sharpenGain: min(0.92, max(0.35, sharpenGain + preset.sharpenOffset)),
             dualStageSharpen: dualStageSharpen,
             highZoomPolish: highZoomPolish,
             detailMix: detailMix)
