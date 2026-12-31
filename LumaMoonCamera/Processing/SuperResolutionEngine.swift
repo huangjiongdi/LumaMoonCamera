@@ -21,6 +21,7 @@ final class SuperResolutionEngine {
         tuning: CaptureTuning,
         effort: ProcessingEffort = ProcessingEffort.make(tuning: CaptureTuning(), displayZoom: 1),
         preDenoise: Bool = false,
+        detailSource: CGImage? = nil,
         progress: @escaping (Double) -> Void
     ) throws -> CGImage {
         let model = try loadModel(definition)
@@ -39,9 +40,9 @@ final class SuperResolutionEngine {
                                         effort: effort, progress: progress) { [self] input in
             try predict(model: model, input: input)
         }
-        // 锐化去噪的第二段：超分后先锐化，再用高保真重采样把边缘重新落地，
-        // 这样“去噪 → 超分 → 锐化 → 再超清”是真实执行的两段，而不是一个开关。
-        return try polish(rendered1, effort: effort, tuning: tuning)
+        // 锐化去噪的第二段：超分后先温和锐化，再把真实像素的高频分量回注回来，
+        // 最后用高保真重采样落地。GAN 在软输入上生成的蜡质纹理会被这一步压掉。
+        return try polish(rendered1, effort: effort, tuning: tuning, detail: detailSource)
     }
 
     func fallbackProcess(
@@ -61,33 +62,59 @@ final class SuperResolutionEngine {
         return try polish(rendered, effort: effort, tuning: tuning)
     }
 
-    /// 后处理：细节锐化（可双级）+ 高倍率局部对比增强，全部走真实 Core Image 计算。
-    func polish(_ image: CGImage, effort: ProcessingEffort, tuning: CaptureTuning) throws -> CGImage {
+    /// 后处理：温和锐化 + 真实细节回注 + 高倍率局部对比，全部走真实 Core Image 计算。
+    func polish(_ image: CGImage, effort: ProcessingEffort, tuning: CaptureTuning, detail: CGImage? = nil) throws -> CGImage {
         var ci = CIImage(cgImage: image)
         let extent = ci.extent
         if effort.sharpenGain > 0.02 || tuning.sharpening > 0.02 {
-            let fine = min(0.9, 0.25 + effort.sharpenGain * 0.55 + tuning.sharpening * 0.35)
+            // 上限从 0.9 压到 0.5：unsharp 超过这个强度，在超分结果上就是一圈光晕加一层油。
+            let fine = min(0.5, 0.15 + effort.sharpenGain * 0.45 + tuning.sharpening * 0.25)
             ci = ci.applyingFilter("CIUnsharpMask", parameters: [
-                kCIInputRadiusKey: 0.8,
+                kCIInputRadiusKey: 0.7,
                 kCIInputIntensityKey: fine
             ])
             if effort.dualStageSharpen {
                 ci = ci.applyingFilter("CIUnsharpMask", parameters: [
-                    kCIInputRadiusKey: 2.2,
-                    kCIInputIntensityKey: min(0.55, fine * 0.6)
+                    kCIInputRadiusKey: 1.6,
+                    kCIInputIntensityKey: min(0.22, fine * 0.45)
                 ])
             }
         }
+        if let detail, effort.detailMix > 0.02,
+           let injected = injectRealDetail(base: ci, detail: detail, extent: extent, mix: effort.detailMix) {
+            ci = injected
+        }
         if effort.highZoomPolish {
             ci = ci.applyingFilter("CIColorControls", parameters: [
-                kCIInputContrastKey: 1.06,
-                kCIInputSaturationKey: 1.03
+                kCIInputContrastKey: 1.03,
+                kCIInputSaturationKey: 1.02
             ])
         }
         guard let output = context.createCGImage(ci, from: extent, format: .RGBA8, colorSpace: colorSpace) else {
             return image
         }
         return output
+    }
+
+    /// 把真实低分辨率图按比例混回超分结果。这是压涂抹感的直接手段：生成式网络凭空补出来的
+    /// 纹理再漂亮也不是传感器记录的，混入真实像素能保住颗粒与边缘走向，而不是一层蜡烛表面。
+    private func injectRealDetail(base: CIImage, detail: CGImage, extent: CGRect, mix: Double) -> CIImage? {
+        guard detail.width > 0, detail.height > 0, extent.width > 0 else { return nil }
+        let scale = extent.width / CGFloat(detail.width)
+        guard scale.isFinite, scale > 0 else { return nil }
+        let upscaled = CIImage(cgImage: detail)
+            .applyingFilter("CILanczosScaleTransform", parameters: [
+                kCIInputScaleKey: scale,
+                kCIInputAspectRatioKey: 1
+            ])
+            .clampedToExtent()
+            .cropped(to: extent)
+        let tinted = upscaled.applyingFilter("CIColorMatrix", parameters: [
+            "inputAVector": CIVector(x: 0, y: 0, z: 0, w: CGFloat(max(0, min(0.6, mix))))
+        ])
+        return tinted.applyingFilter("CISourceOverCompositing", parameters: [
+            kCIInputBackgroundImageKey: base
+        ])
     }
 
     /// Lanczos 重采样：比默认双线性更能保住锐化过的边缘。
@@ -261,16 +288,18 @@ final class SuperResolutionEngine {
         // border, which can destabilize transformer/GAN models on tiny high-zoom crops.
         image = image.transformed(by: CGAffineTransform(translationX: 0, y: CGFloat(tileSize - tile.height)))
         image = image.clampedToExtent().cropped(to: canvas)
+        let highZoom = effort.detailMix > 0.24
         if tuning.noiseReduction > 0.05 {
             image = image.applyingFilter("CINoiseReduction", parameters: [
-                "inputNoiseLevel": 0.006 + tuning.noiseReduction * 0.018,
-                "inputSharpness": 0.35 + tuning.sharpening * 0.4
+                "inputNoiseLevel": 0.006 + tuning.noiseReduction * (highZoom ? 0.03 : 0.018),
+                "inputSharpness": highZoom ? 0.2 : 0.35 + tuning.sharpening * 0.4
             ])
         }
-        if tuning.sharpening > 0.02 || effort.sharpenGain > 0.3 {
+        // 高倍率绝不在送网络之前做锐化：软输入上先锐化，噪点会被描成一层硬边，超分再一放大就是涂抹。
+        if !highZoom, tuning.sharpening > 0.02 || effort.sharpenGain > 0.3 {
             image = image.applyingFilter("CIUnsharpMask", parameters: [
                 kCIInputRadiusKey: 0.65,
-                kCIInputIntensityKey: min(0.35, tuning.sharpening * 0.35 + effort.sharpenGain * 0.12)
+                kCIInputIntensityKey: min(0.3, tuning.sharpening * 0.3 + effort.sharpenGain * 0.1)
             ])
         }
         context.render(image.cropped(to: canvas), to: buffer, bounds: canvas, colorSpace: colorSpace)
