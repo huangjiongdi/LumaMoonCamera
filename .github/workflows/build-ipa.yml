@@ -243,13 +243,13 @@ jobs:
         run: |
           set -euo pipefail
           FILES=(artifacts/LumaMoonCamera-iPhone16ProMax.ipa artifacts/SHA256SUMS.txt artifacts/model-report.json)
-          if gh release view v2.4 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload v2.4 "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          if gh release view v2.5 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload v2.5 "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create v2.4 "${FILES[@]}" \
+            gh release create v2.5 "${FILES[@]}" \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
-              --title 'Luma Moon Camera v2.4' \
-              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v2.4 removes every multi-frame burst and fusion from the non-moon modes, as requested: a single press of the shutter takes exactly one frame, and the whole photograph is cleaned up by the pipeline instead of by stacking frames. The order stays fixed at denoise, then mask-based edge sharpening, then super resolution, then a small-radius finishing sharpen with edge-masked real-detail re-injection. Super moon keeps its three frames because the circular light-source alignment algorithm itself needs multiple frames, which matches v2.2 behaviour. The high zoom toggle is no longer a burst switch; it now just extends the pre-exposure settle window from 0.4 to 0.8 seconds above 5x so the hardware zoom and OIS stop ramping before the single frame is exposed. EXIF records multiFrameFusion=off for photo, super pixel and super macro, and moon-alignment-only for the moon mode, so every shot can be verified to have no fusion. Denoise, edge sharpening, overall sharpness and detail re-injection stay as real sliders, the ultra-wide still samples at 48 MP on its native 0.5 stop, and saving still walks the six channel chain with the sandbox copy written only when all six fail.'
+              --title 'Luma Moon Camera v2.5' \
+              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v2.5 restores v2.2 capture behaviour by default: photo, super pixel and super macro each take exactly one frame when the shutter is pressed, and no multi-frame fusion runs unless you switch it on. The optional Multi-frame fusion toggle in Settings makes those three modes shoot five frames and average them for one extra stop of noise reduction, and the super moon mode stays at three frames because its circular light-source alignment algorithm needs multiple frames. Processing order remains denoise, then mask-based edge sharpening, then super resolution, then a small-radius finishing sharpen with edge-masked real-detail re-injection. The album bug where the thumbnail opened an older shot is fixed: the store records the filename of the last file it wrote, the gallery opens on that file, sorting falls back to the millisecond timestamp in the filename so same-second writes can no longer swap places, and the paged viewer rebuilds when the file list changes instead of serving a cached page. A new App album setting keeps a copy of the finished photo, byte for byte identical to what is exported to the system library and not a second copy of the camera original, so the gallery always shows the latest shot and can re-superresolve it in place. EXIF reports multiFrameFusion as off, five-frame-average or moon-alignment-only accordingly. The ultra-wide still samples 48 MP at its native 0.5 stop, and saving still walks the six channel fallback chain.'
           fi
-          gh release view v2.4 --repo "$GITHUB_REPOSITORY" --json url,assets
+          gh release view v2.5 --repo "$GITHUB_REPOSITORY" --json url,assets
