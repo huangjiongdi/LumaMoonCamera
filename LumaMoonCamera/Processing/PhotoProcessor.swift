@@ -95,7 +95,7 @@ actor PhotoProcessor {
         let digitalReach = max(1, options.nativeZoom)
         if options.tuning.sharpDenoiseEnabled, digitalReach >= 2 {
             progress(0.1)
-            let amount = min(0.95, 0.28 + log2(digitalReach) * 0.24)
+            let amount = min(0.95, 0.28 + log2(Double(digitalReach)) * 0.24)
             source = try denoiseForExtremeCrop(source, amount: amount)
         }
         progress(0.12)
