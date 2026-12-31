@@ -45,11 +45,14 @@ jobs:
       - name: Compile and run tests
         run: |
           set -o pipefail
+          # 镜像自带的 iOS runtime 版本会变，别写死机型和 OS，直接挑一台当前可用的 iPhone 模拟器。
+          DEST_ID=$(xcrun simctl list devices available -j | python3 -c "import json,sys;d=json.load(sys.stdin)['devices'];ids=[x['udid'] for v in d.values() for x in v if x.get('isAvailable') and x['name'].startswith('iPhone')];print(ids[0] if ids else '')")
+          echo "simulator: $DEST_ID"
           xcodebuild test \
             -project LumaMoonCamera.xcodeproj \
             -scheme LumaMoonCamera \
             -configuration Debug \
-            -destination 'platform=iOS Simulator,name=iPhone 16 Pro Max,OS=latest' \
+            -destination "platform=iOS Simulator,id=$DEST_ID" \
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             CODE_SIGNING_ALLOWED=NO \
             ONLY_ACTIVE_ARCH=YES > build.log 2>&1 || true
@@ -141,11 +144,13 @@ jobs:
       - name: Run geometry, EXIF and inference tests for all twenty models
         run: |
           set -o pipefail
+          DEST_ID=$(xcrun simctl list devices available -j | python3 -c "import json,sys;d=json.load(sys.stdin)['devices'];ids=[x['udid'] for v in d.values() for x in v if x.get('isAvailable') and x['name'].startswith('iPhone')];print(ids[0] if ids else '')")
+          echo "simulator: $DEST_ID"
           xcodebuild test \
             -project LumaMoonCamera.xcodeproj \
             -scheme LumaMoonCamera \
             -configuration Debug \
-            -destination 'platform=iOS Simulator,name=iPhone 16 Pro Max,OS=latest' \
+            -destination "platform=iOS Simulator,id=$DEST_ID" \
             -derivedDataPath "$RUNNER_TEMP/ModelTestDerivedData" \
             CODE_SIGNING_ALLOWED=NO \
             ONLY_ACTIVE_ARCH=YES | cat
