@@ -399,11 +399,11 @@ final class CameraController: NSObject, ObservableObject {
             displayZoom: displayZoom,
             nativeZoom: nativeZoom
         )
-        // v2.4 起按用户要求回到单帧：拍照／超级像素／超级微距一律只拍一张，拍完直接走
-        // 「去噪 → 边缘锐化 → AI 超清 → 收尾锐化 → 边缘细节回注」，不再做任何多帧配准融合。
-        // 只有超级月亮仍是三帧——那不是降噪手段，是月亮对齐算法需要多帧才能对齐圆形光源，
-        // 与 v2.2 行为一致。
-        let count = mode == .moon ? 3 : 1
+        // 默认单帧：拍照／超级像素／超级微距一律只拍一张，拍完立刻走
+        // 「去噪 → 边缘锐化 → AI 超清 → 收尾锐化 → 边缘细节回注」，与 v2.2 行为一致。
+        // 只有设置里手动打开「多帧合成（5 帧）」才会连拍 5 帧做配准平均；
+        // 超级月亮不受此开关影响，恒为三帧——那不是降噪手段，是月亮对齐算法需要多帧。
+        let count = mode == .moon ? 3 : (tuning.multiFrameFusionEnabled ? 5 : 1)
         captureTask?.cancel()
         captureTask = Task { [weak self] in
             guard let self else { return }
@@ -415,7 +415,15 @@ final class CameraController: NSObject, ObservableObject {
                 }
             }
             if Task.isCancelled { return }
-            await MainActor.run { self.statusMessage = self.mode == .moon ? "正在拍摄月亮对齐帧" : "正在拍摄" }
+            await MainActor.run {
+                if self.mode == .moon {
+                    self.statusMessage = "正在拍摄月亮对齐帧"
+                } else if count > 1 {
+                    self.statusMessage = "正在连拍 \(count) 帧（多帧合成已开启）"
+                } else {
+                    self.statusMessage = "正在拍摄"
+                }
+            }
             self.enqueueCapture(options: options, count: count)
         }
     }
@@ -1151,8 +1159,13 @@ final class CameraController: NSObject, ObservableObject {
                         }
                     }
                 }
-                // 强制保存：这个方法内部已经做了五级回退，不会再抛错把照片弄丢。
+                // 强制保存：这个方法内部已经做了六条通道回退，不会再抛错把照片弄丢。
                 let save = await PhotoLibrarySaver.save(data: result.data)
+                // App 内相册要能立刻看到刚拍的这张：写进系统相册成功时也留一份**成片**
+                // （和导出的是同一份字节，不是另存的相机原图）；失败时兜底副本已经在磁盘上了。
+                if save.backupURL == nil, group.options.tuning.keepAlbumCopyEnabled {
+                    _ = try? PhotoBackupStore.save(data: result.data)
+                }
                 await MainActor.run {
                     self.lastThumbnail = result.thumbnail
                     self.lastBackupURL = save.backupURL
