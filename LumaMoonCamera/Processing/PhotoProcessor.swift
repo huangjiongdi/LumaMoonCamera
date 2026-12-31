@@ -86,7 +86,11 @@ actor PhotoProcessor {
             }
             source = try centerCrop(source, factor: effectiveCrop)
             if options.tuning.sharpDenoiseEnabled {
-                source = try denoiseForExtremeCrop(source, amount: min(0.9, 0.35 + effectiveCrop / 24))
+                // 软件裁切本身就是"放大现有噪点"，去噪量按裁切倍数与滑杆一起算。
+                source = try denoiseSensorGrain(
+                    source,
+                    amount: Self.noiseAmount(digitalReach: Double(effectiveCrop),
+                                             noiseReduction: options.tuning.noiseReduction))
             }
         }
         // 锁定物理镜头之后，5× 以上的"裁切"由设备自己的数字变焦完成，extraDigitalCrop 恒为 1，
@@ -96,18 +100,17 @@ actor PhotoProcessor {
         if options.tuning.sharpDenoiseEnabled {
             if digitalReach >= 2 {
                 progress(0.1)
-                // 强度 = 倍率项 × 设置里那条"降噪强度"滑块，滑条真实生效。
-                let amount = min(0.98, (0.34 + log2(Double(digitalReach)) * 0.26)
-                                 * (0.7 + options.tuning.noiseReduction * 0.6))
-                source = try denoiseForExtremeCrop(source, amount: amount)
+                source = try denoiseSensorGrain(
+                    source,
+                    amount: Self.noiseAmount(digitalReach: Double(digitalReach),
+                                             noiseReduction: options.tuning.noiseReduction))
             }
-            // v2.2 顺序固定为：先把噪点压掉 → 再把边缘锐化出棱角 → 最后才交给 AI 超清。
+            // 顺序固定为：先把噪点压掉 → 再把边缘锐化出棱角 → 最后才交给 AI 超清。
             // 反过来（先超分再锐化）等于先把噪点放大再描边，超长焦永远是一片糊。
             progress(0.11)
-            let boost = options.tuning.highZoomEdgeBoost
-                ? min(1.35, 1 + max(0, log2(Double(digitalReach))) * 0.16)
-                : 1
-            let edge = min(1, options.tuning.edgeSharpenLevel * boost)
+            let edge = Self.edgeAmount(edgeSharpenLevel: options.tuning.edgeSharpenLevel,
+                                       digitalReach: Double(digitalReach),
+                                       boost: options.tuning.highZoomEdgeBoost)
             if edge > 0.02 {
                 source = try edgeSharpen(source, amount: edge)
             }
@@ -117,17 +120,17 @@ actor PhotoProcessor {
         let model = options.model
         var processingTuning = options.tuning
         if options.mode == .moon {
-            processingTuning.noiseReduction = min(0.75, max(0.3, processingTuning.noiseReduction))
-            processingTuning.sharpening = min(0.85, max(0.55, processingTuning.sharpening))
+            processingTuning.noiseReduction = max(processingTuning.noiseReduction, 0.5)
+            processingTuning.sharpening = max(processingTuning.sharpening, 0.55)
         } else if max(options.extraDigitalCrop, options.nativeZoom) > 4 {
-            // 超长焦：降噪必须更狠，但锐化不能再往下压——压低锐化就是糊的直接原因。
-            // 边缘强度单独往上抬，半径保持很小，靠"棱角"而不是大半径 unsharp 去撑清晰度。
-            processingTuning.noiseReduction = min(0.9, max(0.6, processingTuning.noiseReduction + 0.25))
-            processingTuning.edgeSharpenLevel = min(1, max(0.55, processingTuning.edgeSharpenLevel + 0.15))
-            processingTuning.sharpening = min(0.7, max(0.35, processingTuning.sharpening))
+            // 超长焦：降噪抬一个下限，但**不压上限**——用户把滑条拉到 100% 就该真的跑 100%，
+            // 之前 `min(0.9, …)` 会把用户的选择吞掉。锐化同理，边缘强度只抬下限。
+            processingTuning.noiseReduction = max(processingTuning.noiseReduction, 0.62)
+            processingTuning.edgeSharpenLevel = max(processingTuning.edgeSharpenLevel, 0.6)
+            processingTuning.sharpening = max(processingTuning.sharpening, 0.4)
         } else if options.nativeZoom >= 2 {
-            processingTuning.noiseReduction = min(0.85, max(0.5, processingTuning.noiseReduction + 0.15))
-            processingTuning.edgeSharpenLevel = min(1, max(0.5, processingTuning.edgeSharpenLevel + 0.08))
+            processingTuning.noiseReduction = max(processingTuning.noiseReduction, 0.5)
+            processingTuning.edgeSharpenLevel = max(processingTuning.edgeSharpenLevel, 0.5)
         }
         // 两个滑块推导真实参数；高倍率与月亮再额外加一档，保证纹理在高倍裁切后仍可辨认。
         var effort = ProcessingEffort.make(tuning: processingTuning, displayZoom: options.displayZoom)
@@ -139,7 +142,7 @@ actor PhotoProcessor {
                                       sharpenGain: min(0.92, effort.sharpenGain + 0.06),
                                       dualStageSharpen: false,
                                       highZoomPolish: true,
-                                      detailMix: min(0.4, effort.detailMix + 0.04))
+                                      detailMix: min(0.92, effort.detailMix + 0.04))
         }
         // 模型条目自带的预设：精细 = 更密的分块重叠 + 双级锐化，快速 = 更少分块。两者都真实生效。
         effort = effort.adjusted(for: options.model.preset)
@@ -252,7 +255,7 @@ actor PhotoProcessor {
             warning = [cropNote, warning].compactMap { $0 }.joined(separator: "；")
         }
         if sharpDenoise {
-            warning = [warning, "锐化去噪已执行：裁切对齐 → 去噪 → \(model.displayName) 超分 → 温和锐化 → 真实细节回注 → Lanczos 上采样（\(effort.summaryLine)）"]
+            warning = [warning, "锐化去噪已执行：中值+双级降噪 → 边缘掩膜锐化（只锐轮廓，平坦区不动）→ \(model.displayName) 超分 → 小半径收尾 → 真实边缘回注 → Lanczos 上采样（\(effort.summaryLine)）"]
                 .compactMap { $0 }.joined(separator: "；")
         }
         if fusedZoomFrames > 1 {
@@ -351,40 +354,84 @@ actor PhotoProcessor {
         return canvas.makeImage()
     }
 
-    /// Extreme crops amplify sensor grain; denoise before the model sees it, otherwise the network
-    /// upscales the grain into visible speckle.
-    private func denoiseForExtremeCrop(_ image: CGImage, amount: Double) throws -> CGImage {
-        let source = CIImage(cgImage: image)
-        // inputNoiseLevel 顶到 0.1（Core Image 上限）：长焦本来就是小像素高增益，噪点不压干净，
-        // 后面无论怎么超分都会把颗粒放大成斑。
-        let denoised = CIFilter(name: "CINoiseReduction", parameters: [
-            kCIInputImageKey: source,
-            "inputNoiseLevel": min(0.1, 0.015 + 0.09 * amount),
-            "inputSharpness": 0.2
-        ])?.outputImage ?? source
-        guard let output = context.createCGImage(denoised, from: source.extent) else { return image }
+    /// 极端裁切/设备数字变焦的噪点抑制量：倍率项 × 设置里那条"降噪强度"滑块。
+    /// 抽成 static 是为了能被单元测试直接核验——用户反复说"滑条没用"，这一条必须可验。
+    static func noiseAmount(digitalReach: Double, noiseReduction: Double) -> Double {
+        let reach = max(1, digitalReach)
+        let slider = max(0, min(1, noiseReduction))
+        let base = 0.30 + log2(reach) * 0.30
+        return min(1, base * (0.55 + slider * 0.85))
+    }
+
+    /// 边缘锐化（棱角）强度：滑杆 × 5× 以上自动加强，封顶 1。
+    static func edgeAmount(edgeSharpenLevel: Double, digitalReach: Double, boost: Bool) -> Double {
+        let slider = max(0, min(1, edgeSharpenLevel))
+        let reach = max(1, digitalReach)
+        let gain = boost ? min(1.35, 1 + max(0, log2(reach)) * 0.16) : 1
+        return min(1, slider * gain)
+    }
+
+    /// 先降噪：中值滤波拔孤立彩噪/斑点 → 亮度降噪（压 sharpness，别把噪点当细节保住）
+    /// → 强度高时再来一轮。数字变焦把单像素噪点放大成"芝麻"，只跑一次 CINoiseReduction
+    /// 压不掉，随后超分再 4× 放大就成了成片上一层颗粒。
+    private func denoiseSensorGrain(_ image: CGImage, amount: Double) throws -> CGImage {
+        let a = max(0, min(1, amount))
+        guard a > 0.01 else { return image }
+        let extent = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        var ci = CIImage(cgImage: image)
+        // 中值滤波只在强度过线时上：它对孤立极值点最有效，对细密纹理也最"狠"，不能常态全开。
+        if a > 0.3 {
+            ci = ci.applyingFilter("CIMedianFilter")
+        }
+        // 第一轮保留一点结构信息（sharpness 0.1），避免整幅变蜡。
+        ci = ci.applyingFilter("CINoiseReduction", parameters: [
+            "inputNoiseLevel": min(0.1, 0.02 + 0.08 * a),
+            "inputSharpness": 0.1
+        ])
+        // 第二轮几乎不留 sharpness：这是"宁可少一点细节，也不要颗粒被放大"的那一档。
+        if a > 0.55 {
+            ci = ci.applyingFilter("CINoiseReduction", parameters: [
+                "inputNoiseLevel": min(0.1, 0.055 + 0.045 * a),
+                "inputSharpness": 0.03
+            ])
+        }
+        guard let output = context.createCGImage(ci.cropped(to: extent), from: extent) else { return image }
         return output
     }
 
-    /// 边缘锐化：超分之前做的"棱角"增强。半径压得很小（0.8px），强度可以拉高，
-    /// 所以轮廓会立起来但不会出现大半径 unsharp 那种一圈白边；同时只加一点点对比，
-    /// 让边缘两侧的明暗差更硬，看起来是"有棱有角"而不是被抹平。
+    /// 边缘掩膜锐化：超分之前做的"棱角"增强。
+    ///
+    /// 关键在掩膜——只有真有边缘的像素才被锐化，平坦区（天空、墙面、虚化背景、暗部）
+    /// 原样保留。这正是"要棱角、但绝对不要涂抹感"同时成立的唯一做法：全局 unsharp 会把
+    /// 平坦区的噪点描成一圈硬边（砂纸感），而全图平均又会把边缘泡软（涂抹感）。
     private func edgeSharpen(_ image: CGImage, amount: Double) throws -> CGImage {
+        let a = max(0.001, min(1, amount))
+        let extent = CGRect(x: 0, y: 0, width: image.width, height: image.height)
         let source = CIImage(cgImage: image)
-        // 第一层走亮度通道（CISharpenLuminance）：只立边，不把色噪一起描出来。
-        var ci = source.applyingFilter("CISharpenLuminance", parameters: [
-            kCIInputSharpnessKey: min(2.0, 0.2 + amount * 1.7)
+        // 锐化版：亮度通道先立边（不放大彩噪），再小半径 unsharp 把轮廓压实，最后一点点对比。
+        var sharpened = source.applyingFilter("CISharpenLuminance", parameters: [
+            kCIInputSharpnessKey: min(2.4, 0.3 + a * 2.1)
         ])
-        // 第二层是极小半径 unsharp，radius 控制在 1–1.5px，专治轮廓发虚，
-        // 半径一放大就会出现一圈白边，那就是另一种"涂抹"。
-        ci = ci.applyingFilter("CIUnsharpMask", parameters: [
-            kCIInputRadiusKey: 1.0 + amount * 0.5,
-            kCIInputIntensityKey: min(0.9, 0.2 + amount * 0.65)
+        sharpened = sharpened.applyingFilter("CIUnsharpMask", parameters: [
+            kCIInputRadiusKey: 0.8 + a * 0.6,
+            kCIInputIntensityKey: min(1.0, 0.25 + a * 0.75)
         ])
-        ci = ci.applyingFilter("CIColorControls", parameters: [
-            kCIInputContrastKey: 1 + 0.07 * amount
+        sharpened = sharpened.applyingFilter("CIColorControls", parameters: [
+            kCIInputContrastKey: 1 + 0.09 * a
         ])
-        guard let output = context.createCGImage(ci, from: source.extent) else { return image }
+        // 掩膜：CIEdges 的梯度经过提对比 + 取最大通道当灰度，越靠近边缘越亮。
+        let mask = source.applyingFilter("CIEdges", parameters: ["inputIntensity": 1.5 + a * 5.5])
+            .applyingFilter("CIMaximumComponent")
+            .applyingFilter("CIColorControls", parameters: [
+                kCIInputContrastKey: 1 + a * 2.4,
+                kCIInputBrightnessKey: 0.04 * a
+            ])
+            .cropped(to: extent)
+        let blended = sharpened.applyingFilter("CIBlendWithMask", parameters: [
+            kCIInputBackgroundImageKey: source,
+            kCIInputMaskImageKey: mask
+        ])
+        guard let output = context.createCGImage(blended.cropped(to: extent), from: extent) else { return image }
         return output
     }
 
@@ -416,7 +463,7 @@ actor PhotoProcessor {
             case .macro: modeName = "super-macro"
             case .moon: modeName = "moon"
             }
-            let comment = "LumaMoonCamera | mode=\(modeName) | model=\(options.model.id) | engine=\(usedModel ? "coreml" : "compatibility-fallback") | displayZoom=\(String(format: "%.3f", Double(options.displayZoom)))x | nativeZoom=\(String(format: "%.3f", Double(options.nativeZoom)))x | softwareCrop=\(String(format: "%.3f", Double(options.extraDigitalCrop)))x | output=\(image.width)x\(image.height) | frames=\(options.frameCount) | detail=\(options.model.isGenerative ? "estimated-generative" : "estimated-conservative") | detailLevel=\(Int(options.tuning.detailLevel * 100)) | effortLevel=\(Int(options.tuning.effortLevel * 100)) | sharpDenoise=\(options.tuning.sharpDenoiseEnabled ? "on" : "off") | order=denoise>edgeSharpen>superres>detailReinject | edgeSharpen=\(Int(options.tuning.edgeSharpenLevel * 100)) | highZoomEdgeBoost=\(options.tuning.highZoomEdgeBoost ? "on" : "off") | highZoomEIS=\(options.tuning.highZoomEISEnabled ? "on" : "off") | moonRelief=\(syntheticMoon ? "synthetic-procedural-not-sensor-data" : "none")"
+            let comment = "LumaMoonCamera | version=2.3 | mode=\(modeName) | model=\(options.model.id) | engine=\(usedModel ? "coreml" : "compatibility-fallback") | displayZoom=\(String(format: "%.3f", Double(options.displayZoom)))x | nativeZoom=\(String(format: "%.3f", Double(options.nativeZoom)))x | softwareCrop=\(String(format: "%.3f", Double(options.extraDigitalCrop)))x | output=\(image.width)x\(image.height) | frames=\(options.frameCount) | detail=\(options.model.isGenerative ? "estimated-generative" : "estimated-conservative") | detailLevel=\(Int(options.tuning.detailLevel * 100)) | effortLevel=\(Int(options.tuning.effortLevel * 100)) | sharpDenoise=\(options.tuning.sharpDenoiseEnabled ? "on" : "off") | order=denoise>edgeSharpen(masked)>superres>fineSharpen>detailFusion(edge-masked) | denoiseLevel=\(Int(options.tuning.noiseReduction * 100)) | edgeSharpen=\(Int(options.tuning.edgeSharpenLevel * 100)) | sharpenLevel=\(Int(options.tuning.sharpening * 100)) | detailMix=\(Int(options.tuning.detailMixLevel * 100)) | highZoomEdgeBoost=\(options.tuning.highZoomEdgeBoost ? "on" : "off") | highZoomEIS=\(options.tuning.highZoomEISEnabled ? "on" : "off") | backupRetained=false | moonRelief=\(syntheticMoon ? "synthetic-procedural-not-sensor-data" : "none")"
 
             var metadata = options.sourceMetadata
             var tiff = metadata[kCGImagePropertyTIFFDictionary as String] as? [String: Any] ?? [:]
