@@ -647,7 +647,8 @@ final class CameraLogicTests: XCTestCase {
         XCTAssertGreaterThan(far, strong)
         // 封顶 1，绝不越界。
         XCTAssertLessThanOrEqual(far, 1)
-        XCTAssertEqual(PhotoProcessor.noiseAmount(digitalReach: 1, noiseReduction: 0), 0.30 * 0.55, accuracy: 0.0001)
+        // 低倍率 + 零滑条必须是很轻的一档，不能一上来就糊。
+        XCTAssertEqual(PhotoProcessor.noiseAmount(digitalReach: 1, noiseReduction: 0), 0.13, accuracy: 0.0001)
     }
 
     func testEdgeAmountRisesWithSliderAndHighZoomBoost() {
