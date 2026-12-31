@@ -42,6 +42,11 @@ jobs:
           sudo install -m 755 "$XCG" /usr/local/bin/xcodegen
           xcodegen --version
           xcodegen generate --spec project.yml
+      - name: Diagnose simulators
+        run: |
+          echo "=== xcodebuild -version ==="; xcodebuild -version || true
+          echo "=== runtimes ==="; xcrun simctl list runtimes || true
+          echo "=== destinations ==="; xcodebuild -project LumaMoonCamera.xcodeproj -scheme LumaMoonCamera -showdestinations 2>&1 | head -40 || true
       - name: Compile and run tests
         run: |
           set -o pipefail
