@@ -572,7 +572,8 @@ final class CameraLogicTests: XCTestCase {
         XCTAssertGreaterThan(zoomed.sharpenGain, normal.sharpenGain)
         XCTAssertGreaterThan(zoomed.detailMix, normal.detailMix)
         XCTAssertFalse(zoomed.dualStageSharpen, "高倍率不做第二级大半径锐化，白边和糊都来自那一步")
-        XCTAssertLessThanOrEqual(zoomed.sharpenGain, 0.8)
+        // v2.2 把上限从 0.78 抬到 0.9（用户明确要"锐化拉"），这里同步新上限。
+        XCTAssertLessThanOrEqual(zoomed.sharpenGain, 0.9)
     }
 
     func testHighZoomEdgeBoostCanBeDisabled() {
