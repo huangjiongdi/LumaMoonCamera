@@ -285,6 +285,9 @@ struct CaptureTuning: Equatable, Codable {
     var highZoomEISEnabled = true
     /// 实时 AI 超清望远：30× 以上预览框上方胶囊，可随时开关。
     var realtimeSuperResEnabled = true
+    /// 细节回注强度：把真实（低分辨率）像素的边缘高频按这个强度混回超分结果。
+    /// v2.3 起只混"边缘带"，不再全图按比例叠——全图叠一层低分辨率图正是涂抹感的来源。
+    var detailMixLevel: Double = 0.55
 
     /// 全默认参数 init：既能写 `CaptureTuning()`，也能按名字挑几项覆盖（预览、图库回处理、测试都在用）。
     init(exposureBias: Float = -0.3,
@@ -304,7 +307,8 @@ struct CaptureTuning: Equatable, Codable {
          highZoomEdgeBoost: Bool = true,
          sharpDenoiseEnabled: Bool = true,
          highZoomEISEnabled: Bool = true,
-         realtimeSuperResEnabled: Bool = true) {
+         realtimeSuperResEnabled: Bool = true,
+         detailMixLevel: Double = 0.55) {
         self.exposureBias = exposureBias
         self.manualExposureEnabled = manualExposureEnabled
         self.iso = iso
@@ -323,6 +327,7 @@ struct CaptureTuning: Equatable, Codable {
         self.sharpDenoiseEnabled = sharpDenoiseEnabled
         self.highZoomEISEnabled = highZoomEISEnabled
         self.realtimeSuperResEnabled = realtimeSuperResEnabled
+        self.detailMixLevel = detailMixLevel
     }
 }
 
@@ -333,6 +338,7 @@ extension CaptureTuning {
         case sharpening, noiseReduction, jpegInsteadOfHEIF
         case detailLevel, effortLevel, edgeSharpenLevel, highZoomEdgeBoost
         case sharpDenoiseEnabled, highZoomEISEnabled, realtimeSuperResEnabled
+        case detailMixLevel
     }
 
     /// 兼容旧版本落盘的设置：缺字段（比如 v2.2 新加的边缘锐化）不抛错，按默认值补齐，
@@ -368,6 +374,7 @@ extension CaptureTuning {
         sharpDenoiseEnabled = flag(.sharpDenoiseEnabled, base.sharpDenoiseEnabled)
         highZoomEISEnabled = flag(.highZoomEISEnabled, base.highZoomEISEnabled)
         realtimeSuperResEnabled = flag(.realtimeSuperResEnabled, base.realtimeSuperResEnabled)
+        detailMixLevel = number(.detailMixLevel, base.detailMixLevel)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -390,6 +397,7 @@ extension CaptureTuning {
         try container.encode(sharpDenoiseEnabled, forKey: .sharpDenoiseEnabled)
         try container.encode(highZoomEISEnabled, forKey: .highZoomEISEnabled)
         try container.encode(realtimeSuperResEnabled, forKey: .realtimeSuperResEnabled)
+        try container.encode(detailMixLevel, forKey: .detailMixLevel)
     }
 }
 
@@ -420,6 +428,11 @@ struct ProcessingEffort: Equatable {
         // 边缘强度单独一条滑杆，高倍率再叠一档加强，但半径始终很小，避免大半径光晕把边缘泡软。
         let boost = tuning.highZoomEdgeBoost && displayZoom >= 5 ? 1.12 : 1
         let gain = (0.15 + detail * 0.5 + edge * 0.35) * boost
+        // 细节回注：滑杆是主体，倍率只保证一个"高倍率至少这么多"的下限。
+        // v2.3 的回注是边缘掩膜式的（平坦区完全不混），所以上限可以放到 0.9 而不糊。
+        let mixBase = max(0, min(1, tuning.detailMixLevel))
+        let mixFloor = displayZoom >= 10 ? 0.34 : (displayZoom >= 5 ? 0.28 : 0.16)
+        let mixCeiling = displayZoom >= 10 ? 0.08 : 0
         return ProcessingEffort(
             overlap: max(4, min(32, overlap)),
             budgetScale: budgetScale,
@@ -428,7 +441,7 @@ struct ProcessingEffort: Equatable {
             sharpenGain: min(0.9, gain),
             dualStageSharpen: detail > 0.55 && displayZoom < 5,
             highZoomPolish: displayZoom >= 30,
-            detailMix: displayZoom >= 10 ? 0.3 : (displayZoom >= 5 ? 0.26 : 0.16))
+            detailMix: min(0.9, max(mixFloor, mixBase * 0.9 + mixCeiling)))
     }
 
     var summaryLine: String {
