@@ -5,20 +5,34 @@ import ImageIO
 
 final class CameraLogicTests: XCTestCase {
     func testModelCatalogContainsTwentyUniqueModelsWithModeLimits() {
-        XCTAssertEqual(SuperResolutionModelDefinition.all.count, 20)
-        XCTAssertEqual(Set(SuperResolutionModelDefinition.all.map(\.id)).count, 20)
-        XCTAssertEqual(CaptureMode.photo.models.count, 20)
-        XCTAssertEqual(CaptureMode.superPixel.models.count, 10)
-        XCTAssertEqual(CaptureMode.moon.models.count, 10)
+        // 二十只真实权重；拍照模式每只配「精细 / 快速」两套预设 = 40 款，
+        // 月亮与超级像素各 20 款。
+        XCTAssertEqual(SuperResolutionModelDefinition.all.count, 40)
+        XCTAssertEqual(SuperResolutionModelDefinition.allBase.count, 20)
+        XCTAssertEqual(Set(SuperResolutionModelDefinition.allBase.map(\.baseID)).count, 20)
+        XCTAssertEqual(Set(SuperResolutionModelDefinition.all.map(\.id)).count, 40)
+        XCTAssertEqual(CaptureMode.photo.models.count, 40)
+        XCTAssertEqual(CaptureMode.superPixel.models.count, 20)
+        XCTAssertEqual(CaptureMode.moon.models.count, 20)
         XCTAssertTrue(SuperResolutionModelDefinition.default.displayName.contains("Compact"))
         XCTAssertTrue(CaptureMode.moon.defaultModel.isGenerative)
         XCTAssertTrue(CaptureMode.moon.models.contains(where: { !$0.isGenerative }))
+        // 列表必须按「越精细越真实 → 越快」排：真实度不升、速度不升。
+        let ranks = CaptureMode.photo.models.map { ($0.detailRank, $0.speedRank) }
+        XCTAssertEqual(ranks.first?.0, 5)
+        for (index, rank) in ranks.enumerated() where index > 0 {
+            let previous = ranks[index - 1]
+            XCTAssertTrue(rank.0 <= previous.0, "真实度排序在 \(index) 处回退")
+        }
     }
 
     func testResolutionChoices() {
         XCTAssertEqual(OutputResolution.standard.map(\.rawValue), [12, 24, 48, 50, 64, 100])
-        XCTAssertEqual(OutputResolution.superPixel.map(\.rawValue), [200])
+        XCTAssertEqual(OutputResolution.superPixel.map(\.rawValue), [200, 400])
         XCTAssertEqual(OutputResolution.mp200.pixelCount, 200_000_000)
+        XCTAssertEqual(OutputResolution.mp400.pixelCount, 400_000_000)
+        XCTAssertEqual(CaptureMode.moon.resolutions.map(\.rawValue), [12, 24])
+        XCTAssertEqual(CaptureMode.moon.clampResolution(.mp400), .mp24)
     }
 
     func testModeOrderSupportsHorizontalSwipe() {
@@ -199,16 +213,16 @@ final class CameraLogicTests: XCTestCase {
         // 5× 是长焦的光学底座：换镜头，但 native 仍是 1，画面不跳。
         XCTAssertEqual(CameraZoomMapping.plan(requested: 5, mode: .photo, maximumNative: 25),
                        CameraZoomPlan(lens: .tele, nativeFactor: 1, extraCrop: 1))
-        // 高倍率全部在这颗 5× 长焦内部做数字变焦，不再叠加软件裁切。
+        // 高倍率全部在这颗 5× 长焦内部做数字变焦；设备上限 25× 时 200× 收到 25×，仍不换镜头。
         XCTAssertEqual(CameraZoomMapping.plan(requested: 200, mode: .photo, maximumNative: 25),
-                       CameraZoomPlan(lens: .tele, nativeFactor: 40, extraCrop: 1))
+                       CameraZoomPlan(lens: .tele, nativeFactor: 25, extraCrop: 1))
         // 月亮模式同样锁 5× 长焦，5–200× 全在这颗镜头内部。
         XCTAssertEqual(CameraZoomMapping.plan(requested: 5, mode: .moon, maximumNative: 25),
                        CameraZoomPlan(lens: .tele, nativeFactor: 1, extraCrop: 1))
         XCTAssertEqual(CameraZoomMapping.plan(requested: 8, mode: .moon, maximumNative: 25),
                        CameraZoomPlan(lens: .tele, nativeFactor: 1.6, extraCrop: 1))
         XCTAssertEqual(CameraZoomMapping.plan(requested: 200, mode: .moon, maximumNative: 25),
-                       CameraZoomPlan(lens: .tele, nativeFactor: 40, extraCrop: 1))
+                       CameraZoomPlan(lens: .tele, nativeFactor: 25, extraCrop: 1))
         // 设备上限压不住目标焦距时，native 收到上限，但仍然不换镜头、不加裁切。
         XCTAssertEqual(CameraZoomMapping.plan(requested: 300, mode: .photo, maximumNative: 8),
                        CameraZoomPlan(lens: .tele, nativeFactor: 8, extraCrop: 1))
@@ -314,6 +328,10 @@ final class CameraLogicTests: XCTestCase {
     }
 
     func testProcessingPreservesCaptureExifAndWritesProcessingTrace() async throws {
+        // 这条用例必须跑真实 Core ML 权重才能验「超分后 EXIF 与处理轨迹不丢」。
+        // CI 的测试目标不携带 .mlmodelc（权重只在打包 job 里生成），缺权重时显式跳过而不是伪造通过。
+        try XCTSkipIf(Bundle.main.url(forResource: "RealESRGAN_Compact", withExtension: "mlmodelc") == nil,
+                      "测试目标未携带 Core ML 权重；该断言需在含模型的打包产物上执行")
         let context = CGContext(
             data: nil, width: 640, height: 480, bitsPerComponent: 8, bytesPerRow: 640 * 4,
             space: CGColorSpace(name: CGColorSpace.sRGB)!,
