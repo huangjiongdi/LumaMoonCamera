@@ -183,71 +183,65 @@ final class CameraLogicTests: XCTestCase {
         XCTAssertEqual(tiny.height, 71)
     }
 
-    func testZoomMappingUsesFocalEquivalentLabelsOverVirtualDeviceFactors() {
-        // 界面显示等效焦距倍率，虚拟三摄的 videoZoomFactor 以超广角为 1.0：
-        // 显示 0.5× → 设备 1.0（超广角原生）；显示 1× → 设备 2.0（广角原生）。
-        let half = CameraZoomMapping.plan(requested: 0.5, mode: .photo, maximumNative: 25)
-        XCTAssertEqual(half, CameraZoomPlan(nativeFactor: 1, extraCrop: 1))
-        let one = CameraZoomMapping.plan(requested: 1, mode: .photo, maximumNative: 25)
-        XCTAssertEqual(one, CameraZoomPlan(nativeFactor: 2, extraCrop: 1))
-        let two = CameraZoomMapping.plan(requested: 2, mode: .photo, maximumNative: 25)
-        XCTAssertEqual(two, CameraZoomPlan(nativeFactor: 4, extraCrop: 1))
-        // 显示 5× → 设备 10.0，正好是 5× 长焦原生，不做数码裁切。
-        let five = CameraZoomMapping.plan(requested: 5, mode: .photo, maximumNative: 25)
-        XCTAssertEqual(five, CameraZoomPlan(nativeFactor: 10, extraCrop: 1))
-        // 超过长焦后固定长焦、靠裁切补足。
-        let high = CameraZoomMapping.plan(requested: 200, mode: .photo, maximumNative: 25)
-        XCTAssertEqual(high, CameraZoomPlan(nativeFactor: 10, extraCrop: 40))
-        // 月亮模式现在也是 5× 长焦底座 + 可变裁切，200× 对应 40× 中心裁切。
-        let moon = CameraZoomMapping.plan(requested: 200, mode: .moon, maximumNative: 25)
-        XCTAssertEqual(moon, CameraZoomPlan(nativeFactor: 10, extraCrop: 40))
-        let moonNear = CameraZoomMapping.plan(requested: 8, mode: .moon, maximumNative: 25)
-        XCTAssertEqual(moonNear.nativeFactor, 10)
-        XCTAssertEqual(moonNear.extraCrop, 1.6, accuracy: 0.001)
-        // 设备上限低于长焦倍率时退到可用上限。
-        let capped = CameraZoomMapping.plan(requested: 300, mode: .photo, maximumNative: 8)
-        XCTAssertEqual(capped, CameraZoomPlan(nativeFactor: 8, extraCrop: 75))
+    func testZoomMappingLocksPhysicalLensPerZoomBand() {
+        // 0.5–0.9× 只走超广角，1–4.9× 只走主摄，5× 及以上只走长焦；
+        // 锁定的镜头内部只改这颗镜头的设备变焦，extraCrop 恒为 1（不再二次裁切）。
+        XCTAssertEqual(CameraZoomMapping.plan(requested: 0.5, mode: .photo, maximumNative: 25),
+                       CameraZoomPlan(lens: .ultraWide, nativeFactor: 1, extraCrop: 1))
+        XCTAssertEqual(CameraZoomMapping.plan(requested: 0.9, mode: .photo, maximumNative: 25),
+                       CameraZoomPlan(lens: .ultraWide, nativeFactor: 1.8, extraCrop: 1))
+        XCTAssertEqual(CameraZoomMapping.plan(requested: 1, mode: .photo, maximumNative: 25),
+                       CameraZoomPlan(lens: .wide, nativeFactor: 1, extraCrop: 1))
+        XCTAssertEqual(CameraZoomMapping.plan(requested: 2, mode: .photo, maximumNative: 25),
+                       CameraZoomPlan(lens: .wide, nativeFactor: 2, extraCrop: 1))
+        XCTAssertEqual(CameraZoomMapping.plan(requested: 4.9, mode: .photo, maximumNative: 25),
+                       CameraZoomPlan(lens: .wide, nativeFactor: 4.9, extraCrop: 1))
+        // 5× 是长焦的光学底座：换镜头，但 native 仍是 1，画面不跳。
+        XCTAssertEqual(CameraZoomMapping.plan(requested: 5, mode: .photo, maximumNative: 25),
+                       CameraZoomPlan(lens: .tele, nativeFactor: 1, extraCrop: 1))
+        // 高倍率全部在这颗 5× 长焦内部做数字变焦，不再叠加软件裁切。
+        XCTAssertEqual(CameraZoomMapping.plan(requested: 200, mode: .photo, maximumNative: 25),
+                       CameraZoomPlan(lens: .tele, nativeFactor: 40, extraCrop: 1))
+        // 月亮模式同样锁 5× 长焦，5–200× 全在这颗镜头内部。
+        XCTAssertEqual(CameraZoomMapping.plan(requested: 5, mode: .moon, maximumNative: 25),
+                       CameraZoomPlan(lens: .tele, nativeFactor: 1, extraCrop: 1))
+        XCTAssertEqual(CameraZoomMapping.plan(requested: 8, mode: .moon, maximumNative: 25),
+                       CameraZoomPlan(lens: .tele, nativeFactor: 1.6, extraCrop: 1))
+        XCTAssertEqual(CameraZoomMapping.plan(requested: 200, mode: .moon, maximumNative: 25),
+                       CameraZoomPlan(lens: .tele, nativeFactor: 40, extraCrop: 1))
+        // 设备上限压不住目标焦距时，native 收到上限，但仍然不换镜头、不加裁切。
+        XCTAssertEqual(CameraZoomMapping.plan(requested: 300, mode: .photo, maximumNative: 8),
+                       CameraZoomPlan(lens: .tele, nativeFactor: 8, extraCrop: 1))
+        // 月亮模式的显示倍率被夹在 5–200 之间。
+        XCTAssertEqual(CameraZoomMapping.plan(requested: 2, mode: .moon, maximumNative: 25).nativeFactor, 1)
     }
 
-    func testZoomMappingFollowsWideBasedVirtualDevice() {
-        // iPhone 16 Pro 系列的虚拟三摄以广角为 1.0：显示 1× 就是设备 1×，显示 5× 就是设备 5×。
-        XCTAssertEqual(CameraZoomMapping.deviceUnit(ultraWideIsBase: true), 2)
-        XCTAssertEqual(CameraZoomMapping.deviceUnit(ultraWideIsBase: false), 1)
-        let ultraWideIsBase = CameraZoomMapping.deviceUnit(ultraWideIsBase: true)
-        let wideIsBase = CameraZoomMapping.deviceUnit(ultraWideIsBase: false)
-        XCTAssertEqual(CameraZoomMapping.plan(requested: 1, mode: .photo, maximumNative: 25, deviceUnit: wideIsBase),
-                       CameraZoomPlan(nativeFactor: 1, extraCrop: 1))
-        XCTAssertEqual(CameraZoomMapping.plan(requested: 0.5, mode: .photo, maximumNative: 25, deviceUnit: wideIsBase),
-                       CameraZoomPlan(nativeFactor: 0.5, extraCrop: 1))
-        XCTAssertEqual(CameraZoomMapping.plan(requested: 5, mode: .photo, maximumNative: 25, deviceUnit: wideIsBase),
-                       CameraZoomPlan(nativeFactor: 5, extraCrop: 1))
-        // 长焦之后只做软件裁切，光学段不再跟着倍率乱跳。
-        XCTAssertEqual(CameraZoomMapping.plan(requested: 200, mode: .photo, maximumNative: 25, deviceUnit: wideIsBase),
-                       CameraZoomPlan(nativeFactor: 5, extraCrop: 40))
-        // 超级像素三档 0.5 / 1 / 5 各自落在对应的光学镜头。
-        XCTAssertEqual(CameraZoomMapping.plan(requested: 0.5, mode: .superPixel, maximumNative: 25, deviceUnit: wideIsBase),
-                       CameraZoomPlan(nativeFactor: 0.5, extraCrop: 1))
-        XCTAssertEqual(CameraZoomMapping.plan(requested: 1, mode: .superPixel, maximumNative: 25, deviceUnit: wideIsBase),
-                       CameraZoomPlan(nativeFactor: 1, extraCrop: 1))
-        XCTAssertEqual(CameraZoomMapping.plan(requested: 5, mode: .superPixel, maximumNative: 25, deviceUnit: wideIsBase),
-                       CameraZoomPlan(nativeFactor: 5, extraCrop: 1))
-        XCTAssertEqual(CameraZoomMapping.plan(requested: 5, mode: .moon, maximumNative: 25, deviceUnit: ultraWideIsBase),
-                       CameraZoomPlan(nativeFactor: 10, extraCrop: 1))
-        XCTAssertEqual(CameraZoomMapping.plan(requested: 5, mode: .moon, maximumNative: 25, deviceUnit: wideIsBase),
-                       CameraZoomPlan(nativeFactor: 5, extraCrop: 1))
+    func testLensBandBoundariesNeverAutoSwitchMidBand() {
+        XCTAssertEqual(ZoomLens.lens(forDisplay: 0.5), .ultraWide)
+        XCTAssertEqual(ZoomLens.lens(forDisplay: 0.94), .ultraWide)
+        XCTAssertEqual(ZoomLens.lens(forDisplay: 0.95), .wide)
+        XCTAssertEqual(ZoomLens.lens(forDisplay: 4.9), .wide)
+        XCTAssertEqual(ZoomLens.lens(forDisplay: 4.95), .tele)
+        XCTAssertEqual(ZoomLens.lens(forDisplay: 300), .tele)
+        XCTAssertEqual(ZoomLens.ultraWide.displayBase, 0.5)
+        XCTAssertEqual(ZoomLens.wide.displayBase, 1)
+        XCTAssertEqual(ZoomLens.tele.displayBase, 5)
     }
 
     func testSuperPixelSnapsToNativeLensesWithoutSoftwareCrop() {
         XCTAssertEqual(CameraZoomMapping.nearestNativeZoom(to: 0.8), 1)
         XCTAssertEqual(CameraZoomMapping.nearestNativeZoom(to: 4.9), 5)
-        for requested in [0.5, 1, 5] as [CGFloat] {
-            let plan = CameraZoomMapping.plan(requested: requested, mode: .superPixel, maximumNative: 25)
-            XCTAssertEqual(plan.nativeFactor, requested * CameraZoomMapping.deviceFactorPerDisplayUnit)
-            XCTAssertEqual(plan.extraCrop, 1)
-        }
+        XCTAssertEqual(CameraZoomMapping.plan(requested: 0.5, mode: .superPixel, maximumNative: 25),
+                       CameraZoomPlan(lens: .ultraWide, nativeFactor: 1, extraCrop: 1))
+        XCTAssertEqual(CameraZoomMapping.plan(requested: 1, mode: .superPixel, maximumNative: 25),
+                       CameraZoomPlan(lens: .wide, nativeFactor: 1, extraCrop: 1))
+        XCTAssertEqual(CameraZoomMapping.plan(requested: 5, mode: .superPixel, maximumNative: 25),
+                       CameraZoomPlan(lens: .tele, nativeFactor: 1, extraCrop: 1))
+        // 中间倍率被吸到最近的原生档位，且永远不引入软件裁切。
         let rejectedDigital = CameraZoomMapping.plan(requested: 3, mode: .superPixel, maximumNative: 25)
         XCTAssertEqual(rejectedDigital.extraCrop, 1)
-        XCTAssertTrue([1, 2, 10].contains(rejectedDigital.nativeFactor))
+        XCTAssertEqual(rejectedDigital.lens, .tele)
+        XCTAssertEqual(rejectedDigital.nativeFactor, 1)
     }
 
     func testZoomRequestsCoalesceToLatestHalfValue() {
