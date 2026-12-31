@@ -30,6 +30,13 @@ targets:
         SUPPORTS_MACCATALYST: NO
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
         ENABLE_BITCODE: NO
+      configs:
+        Debug:
+          # @testable import 需要 host app 打开 testability；新版 XcodeGen 的 Debug 默认优化级别不是 -Onone，会把它关掉。
+          ENABLE_TESTABILITY: YES
+          SWIFT_OPTIMIZATION_LEVEL: "-Onone"
+        Release:
+          SWIFT_OPTIMIZATION_LEVEL: "-O"
   LumaMoonCameraTests:
     type: bundle.unit-test
     platform: iOS
