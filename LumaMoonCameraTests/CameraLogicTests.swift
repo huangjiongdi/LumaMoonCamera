@@ -1,4 +1,5 @@
 import XCTest
+import Foundation
 import CoreGraphics
 import ImageIO
 @testable import LumaMoonCamera
@@ -19,7 +20,9 @@ final class CameraLogicTests: XCTestCase {
         XCTAssertTrue(CaptureMode.moon.models.contains(where: { !$0.isGenerative }))
         // 列表必须按「越精细越真实 → 越快」排：真实度不升、速度不升。
         let ranks = CaptureMode.photo.models.map { ($0.detailRank, $0.speedRank) }
-        XCTAssertEqual(ranks.first?.0, 5)
+        XCTAssertEqual(ranks.count, 40)
+        XCTAssertEqual(ranks[0].0, 5)
+        XCTAssertLessThan(ranks[39].0, ranks[0].0)
         for (index, rank) in ranks.enumerated() where index > 0 {
             let previous = ranks[index - 1]
             XCTAssertTrue(rank.0 <= previous.0, "真实度排序在 \(index) 处回退")
