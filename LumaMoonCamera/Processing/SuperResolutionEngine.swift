@@ -7,7 +7,6 @@ import UIKit
 
 final class SuperResolutionEngine {
     private let tileSize = 128
-    private let overlap = 12
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
     private lazy var context = CIContext(options: [
         .workingColorSpace: colorSpace,
@@ -20,6 +19,8 @@ final class SuperResolutionEngine {
         resolution: OutputResolution,
         model definition: SuperResolutionModelDefinition,
         tuning: CaptureTuning,
+        effort: ProcessingEffort,
+        preDenoise: Bool = false,
         progress: @escaping (Double) -> Void
     ) throws -> CGImage {
         let model = try loadModel(definition)
@@ -27,35 +28,124 @@ final class SuperResolutionEngine {
         // frozen progress bar on device. Super-resolve on a bounded canvas instead; the caller
         // resamples to the requested pixel count afterwards.
         let rendered = OutputResolution(rawValue: min(resolution.rawValue, 48)) ?? .mp48
-        let workingSource = try prepareSource(source, resolution: rendered, modelScale: definition.scale)
+        var workingSource = source
+        if preDenoise {
+            progress(0.01)
+            workingSource = try denoise(workingSource, strength: min(0.95, 0.3 + tuning.noiseReduction))
+        }
+        workingSource = try prepareSource(workingSource, resolution: rendered, modelScale: definition.scale, budgetScale: effort.budgetScale)
         progress(0.02)
-        return try renderTiled(source: workingSource, resolution: rendered, tuning: tuning, progress: progress) { [self] input in
+        let rendered1 = try renderTiled(source: workingSource, resolution: rendered, tuning: tuning,
+                                        effort: effort, progress: progress) { [self] input in
             try predict(model: model, input: input)
         }
+        // 锐化去噪的第二段：超分后先锐化，再用高保真重采样把边缘重新落地，
+        // 这样“去噪 → 超分 → 锐化 → 再超清”是真实执行的两段，而不是一个开关。
+        return try polish(rendered1, effort: effort, tuning: tuning)
     }
 
     func fallbackProcess(
         _ source: CGImage,
         resolution: OutputResolution,
-        tuning: CaptureTuning
+        tuning: CaptureTuning,
+        effort: ProcessingEffort
     ) throws -> CGImage {
-        try renderTiled(source: source, resolution: resolution, tuning: tuning, progress: { _ in }) { [self] input in
+        let rendered = try renderTiled(source: source, resolution: resolution, tuning: tuning,
+                                       effort: effort, progress: { _ in }) { [self] input in
             let image = CIImage(cvPixelBuffer: input)
             guard let output = context.createCGImage(image, from: image.extent, format: .RGBA8, colorSpace: colorSpace) else {
                 throw ProcessingError.encodingFailed
             }
             return output
         }
+        return try polish(rendered, effort: effort, tuning: tuning)
+    }
+
+    /// 后处理：细节锐化（可双级）+ 高倍率局部对比增强，全部走真实 Core Image 计算。
+    func polish(_ image: CGImage, effort: ProcessingEffort, tuning: CaptureTuning) throws -> CGImage {
+        var ci = CIImage(cgImage: image)
+        let extent = ci.extent
+        if effort.sharpenGain > 0.02 || tuning.sharpening > 0.02 {
+            let fine = min(0.9, 0.25 + effort.sharpenGain * 0.55 + tuning.sharpening * 0.35)
+            ci = ci.applyingFilter("CIUnsharpMask", parameters: [
+                kCIInputRadiusKey: 0.8,
+                kCIInputIntensityKey: fine
+            ])
+            if effort.dualStageSharpen {
+                ci = ci.applyingFilter("CIUnsharpMask", parameters: [
+                    kCIInputRadiusKey: 2.2,
+                    kCIInputIntensityKey: min(0.55, fine * 0.6)
+                ])
+            }
+        }
+        if effort.highZoomPolish {
+            ci = ci.applyingFilter("CIColorControls", parameters: [
+                kCIInputContrastKey: 1.06,
+                kCIInputSaturationKey: 1.03
+            ])
+        }
+        guard let output = context.createCGImage(ci, from: extent, format: .RGBA8, colorSpace: colorSpace) else {
+            return image
+        }
+        return output
+    }
+
+    /// Lanczos 重采样：比默认双线性更能保住锐化过的边缘。
+    func resampleHighQuality(_ image: CGImage, scale: CGFloat) throws -> CGImage {
+        guard scale > 0, scale.isFinite else { return image }
+        let width = max(2, Int((CGFloat(image.width) * scale).rounded()) & ~1)
+        let height = max(2, Int((CGFloat(image.height) * scale).rounded()) & ~1)
+        let ci = CIImage(cgImage: image).applyingFilter("CILanczosScaleTransform", parameters: [
+            kCIInputScaleKey: scale,
+            kCIInputAspectRatioKey: 1
+        ])
+        guard let output = context.createCGImage(ci, from: CGRect(x: 0, y: 0, width: width, height: height),
+                                                format: .RGBA8, colorSpace: colorSpace) else {
+            throw ProcessingError.insufficientMemory
+        }
+        return output
+    }
+
+    private func denoise(_ image: CGImage, strength: Double) throws -> CGImage {
+        let source = CIImage(cgImage: image)
+        let filtered = source.applyingFilter("CINoiseReduction", parameters: [
+            "inputNoiseLevel": 0.02 + 0.075 * strength,
+            "inputSharpness": 0.4
+        ])
+        guard let output = context.createCGImage(filtered, from: source.extent, format: .RGBA8, colorSpace: colorSpace) else {
+            return image
+        }
+        return output
     }
 
     func removeCachedModels() {
         cachedModels.removeAll()
     }
 
+    /// 实时预览用的低延迟单帧增强：取中心 3×3 个 128px 块做一次真实推理。
+    /// 成功返回模型输出；模型不接受该输入尺寸或推理失败时抛错，由调用方回退到 Core Image 路径。
+    func quickEnhance(_ image: CGImage, model definition: SuperResolutionModelDefinition, grid: Int = 3) throws -> CGImage {
+        let model = try loadModel(definition)
+        let side = min(tileSize * max(1, min(4, grid)), max(64, min(image.width, image.height)))
+        let rect = CGRect(x: CGFloat(image.width - side) / 2,
+                          y: CGFloat(image.height - side) / 2,
+                          width: CGFloat(side),
+                          height: CGFloat(side)).integral.intersection(
+            CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        guard !rect.isEmpty, let tile = image.cropping(to: rect) else { throw ProcessingError.tileFailed }
+        let previewEffort = ProcessingEffort(overlap: 8, budgetScale: 0.6,
+                                             sharpenGain: 0.32, dualStageSharpen: false,
+                                             highZoomPolish: true)
+        let input = try makeInputBuffer(tile: tile, tuning: CaptureTuning(), effort: previewEffort)
+        let output = try predict(model: model, input: input)
+        return try polish(output, effort: previewEffort, tuning: CaptureTuning())
+    }
+
     private func renderTiled(
         source: CGImage,
         resolution: OutputResolution,
         tuning: CaptureTuning,
+        effort: ProcessingEffort,
         progress: @escaping (Double) -> Void,
         inference: (CVPixelBuffer) throws -> CGImage
     ) throws -> CGImage {
@@ -81,7 +171,8 @@ final class SuperResolutionEngine {
 
         let scaleX = CGFloat(target.width) / CGFloat(source.width)
         let scaleY = CGFloat(target.height) / CGFloat(source.height)
-        let coreStep = tileSize - overlap * 2
+        let overlap = max(4, min(32, effort.overlap))
+        let coreStep = max(16, tileSize - overlap * 2)
         let columns = Int(ceil(Double(source.width) / Double(coreStep)))
         let rows = Int(ceil(Double(source.height) / Double(coreStep)))
         let total = columns * rows
@@ -103,7 +194,7 @@ final class SuperResolutionEngine {
                 }
 
                 try autoreleasepool {
-                    let input = try makeInputBuffer(tile: tile, tuning: tuning)
+                    let input = try makeInputBuffer(tile: tile, tuning: tuning, effort: effort)
                     let output = try inference(input)
                     let modelScaleX = CGFloat(output.width) / CGFloat(tileSize)
                     let modelScaleY = CGFloat(output.height) / CGFloat(tileSize)
@@ -139,13 +230,15 @@ final class SuperResolutionEngine {
     }
 
     private func loadModel(_ definition: SuperResolutionModelDefinition) throws -> MLModel {
-        if let cached = cachedModels[definition.id] { return cached }
+        // 同一只权重被「精细 / 快速」两个条目共用，缓存键与资源名一律用 baseID，
+        // 免得把 "xxx@精细" 当文件名去找 .mlmodelc。
+        if let cached = cachedModels[definition.baseID] { return cached }
         cachedModels.removeAll()
-        guard let url = Bundle.main.url(forResource: definition.id, withExtension: "mlmodelc") else {
+        guard let url = Bundle.main.url(forResource: definition.baseID, withExtension: "mlmodelc") else {
             throw ProcessingError.modelUnavailable(definition.displayName)
         }
         let configuration = MLModelConfiguration()
-        if definition.id.hasPrefix("SwinIR_Real") || definition.id == "SwinIR_Classical_x4" {
+        if definition.baseID.hasPrefix("SwinIR_Real") || definition.baseID == "SwinIR_Classical_x4" {
             // These GAN/classical transformers can emit non-finite values through low-precision
             // GPU/ANE accumulation. Keep them on the CPU/GPU path with full-precision accumulation.
             configuration.computeUnits = .cpuAndGPU
@@ -155,11 +248,11 @@ final class SuperResolutionEngine {
             configuration.allowLowPrecisionAccumulationOnGPU = true
         }
         let model = try MLModel(contentsOf: url, configuration: configuration)
-        cachedModels[definition.id] = model
+        cachedModels[definition.baseID] = model
         return model
     }
 
-    private func makeInputBuffer(tile: CGImage, tuning: CaptureTuning) throws -> CVPixelBuffer {
+    private func makeInputBuffer(tile: CGImage, tuning: CaptureTuning, effort: ProcessingEffort) throws -> CVPixelBuffer {
         let buffer = try pixelBuffer(width: tileSize, height: tileSize)
         var image = CIImage(cgImage: tile)
         let canvas = CGRect(x: 0, y: 0, width: tileSize, height: tileSize)
@@ -174,10 +267,10 @@ final class SuperResolutionEngine {
                 "inputSharpness": 0.35 + tuning.sharpening * 0.4
             ])
         }
-        if tuning.sharpening > 0.02 {
+        if tuning.sharpening > 0.02 || effort.sharpenGain > 0.3 {
             image = image.applyingFilter("CIUnsharpMask", parameters: [
                 kCIInputRadiusKey: 0.65,
-                kCIInputIntensityKey: min(0.35, tuning.sharpening * 0.35)
+                kCIInputIntensityKey: min(0.35, tuning.sharpening * 0.35 + effort.sharpenGain * 0.12)
             ])
         }
         context.render(image.cropped(to: canvas), to: buffer, bounds: canvas, colorSpace: colorSpace)
@@ -311,11 +404,12 @@ final class SuperResolutionEngine {
         sourceWidth: Int,
         sourceHeight: Int,
         targetPixels: Int,
-        modelScale: Int
+        modelScale: Int,
+        budgetScale: Double = 1
     ) -> (width: Int, height: Int) {
         let sourcePixels = Double(sourceWidth * sourceHeight)
         let scaleSquared = Double(max(1, modelScale * modelScale))
-        let budget = min(12_000_000, Double(targetPixels) / scaleSquared)
+        let budget = min(12_000_000 * max(0.4, min(1.6, budgetScale)), Double(targetPixels) / scaleSquared)
         guard sourcePixels > budget, budget > 0 else { return (sourceWidth, sourceHeight) }
         let factor = sqrt(budget / sourcePixels)
         return (
@@ -324,12 +418,13 @@ final class SuperResolutionEngine {
         )
     }
 
-    private func prepareSource(_ source: CGImage, resolution: OutputResolution, modelScale: Int) throws -> CGImage {
+    private func prepareSource(_ source: CGImage, resolution: OutputResolution, modelScale: Int, budgetScale: Double) throws -> CGImage {
         let dimensions = Self.workingDimensions(
             sourceWidth: source.width,
             sourceHeight: source.height,
             targetPixels: resolution.pixelCount,
-            modelScale: modelScale
+            modelScale: modelScale,
+            budgetScale: budgetScale
         )
         guard dimensions.width != source.width || dimensions.height != source.height else { return source }
         let image = CIImage(cgImage: source).applyingFilter("CILanczosScaleTransform", parameters: [
