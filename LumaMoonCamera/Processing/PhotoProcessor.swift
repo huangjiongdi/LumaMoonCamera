@@ -96,7 +96,9 @@ actor PhotoProcessor {
         if options.tuning.sharpDenoiseEnabled {
             if digitalReach >= 2 {
                 progress(0.1)
-                let amount = min(0.95, 0.28 + log2(Double(digitalReach)) * 0.24)
+                // 强度 = 倍率项 × 设置里那条"降噪强度"滑块，滑条真实生效。
+                let amount = min(0.98, (0.34 + log2(Double(digitalReach)) * 0.26)
+                                 * (0.7 + options.tuning.noiseReduction * 0.6))
                 source = try denoiseForExtremeCrop(source, amount: amount)
             }
             // v2.2 顺序固定为：先把噪点压掉 → 再把边缘锐化出棱角 → 最后才交给 AI 超清。
@@ -353,10 +355,12 @@ actor PhotoProcessor {
     /// upscales the grain into visible speckle.
     private func denoiseForExtremeCrop(_ image: CGImage, amount: Double) throws -> CGImage {
         let source = CIImage(cgImage: image)
+        // inputNoiseLevel 顶到 0.1（Core Image 上限）：长焦本来就是小像素高增益，噪点不压干净，
+        // 后面无论怎么超分都会把颗粒放大成斑。
         let denoised = CIFilter(name: "CINoiseReduction", parameters: [
             kCIInputImageKey: source,
-            "inputNoiseLevel": 0.02 + 0.08 * amount,
-            "inputSharpness": 0.3
+            "inputNoiseLevel": min(0.1, 0.015 + 0.09 * amount),
+            "inputSharpness": 0.2
         ])?.outputImage ?? source
         guard let output = context.createCGImage(denoised, from: source.extent) else { return image }
         return output
@@ -367,12 +371,18 @@ actor PhotoProcessor {
     /// 让边缘两侧的明暗差更硬，看起来是"有棱有角"而不是被抹平。
     private func edgeSharpen(_ image: CGImage, amount: Double) throws -> CGImage {
         let source = CIImage(cgImage: image)
-        var ci = source.applyingFilter("CIUnsharpMask", parameters: [
-            kCIInputRadiusKey: 0.8,
-            kCIInputIntensityKey: min(0.95, 0.3 + amount * 0.75)
+        // 第一层走亮度通道（CISharpenLuminance）：只立边，不把色噪一起描出来。
+        var ci = source.applyingFilter("CISharpenLuminance", parameters: [
+            kCIInputSharpnessKey: min(2.0, 0.2 + amount * 1.7)
+        ])
+        // 第二层是极小半径 unsharp，radius 控制在 1–1.5px，专治轮廓发虚，
+        // 半径一放大就会出现一圈白边，那就是另一种"涂抹"。
+        ci = ci.applyingFilter("CIUnsharpMask", parameters: [
+            kCIInputRadiusKey: 1.0 + amount * 0.5,
+            kCIInputIntensityKey: min(0.9, 0.2 + amount * 0.65)
         ])
         ci = ci.applyingFilter("CIColorControls", parameters: [
-            kCIInputContrastKey: 1 + 0.06 * amount
+            kCIInputContrastKey: 1 + 0.07 * amount
         ])
         guard let output = context.createCGImage(ci, from: source.extent) else { return image }
         return output
