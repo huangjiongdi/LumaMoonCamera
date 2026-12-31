@@ -46,7 +46,7 @@ jobs:
           set -o pipefail
           # 镜像里的 iOS runtime 版本会变，按 simctl 里真实存在的设备名挑一台 iPhone 模拟器。
           xcrun simctl list devices available | head -20 || true
-          DEV_NAME=$(xcrun simctl list devices available | sed -n 's/^ *\(iPhone[^(]*(.*/\1/p' | sed 's/ *$//' | head -1)
+          DEV_NAME=$(xcrun simctl list devices available | awk -F' \(' '/iPhone/ {print $1}' | sed 's/^ *//; s/ *$//' | head -1)
           echo "simulator device: $DEV_NAME"
           if [ -z "$DEV_NAME" ]; then echo "no iOS simulator device available"; exit 1; fi
           xcodebuild test \
@@ -144,7 +144,7 @@ jobs:
         run: |
           set -o pipefail
           # 镜像里的 iOS runtime 版本会变，按 simctl 里真实存在的设备名挑一台 iPhone 模拟器。
-          DEV_NAME=$(xcrun simctl list devices available | sed -n 's/^ *\(iPhone[^(]*(.*/\1/p' | sed 's/ *$//' | head -1)
+          DEV_NAME=$(xcrun simctl list devices available | awk -F' \(' '/iPhone/ {print $1}' | sed 's/^ *//; s/ *$//' | head -1)
           echo "simulator device: $DEV_NAME"
           if [ -z "$DEV_NAME" ]; then echo "no iOS simulator device available"; exit 1; fi
           xcodebuild test \
