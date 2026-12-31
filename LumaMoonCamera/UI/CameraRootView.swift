@@ -127,11 +127,8 @@ struct CameraRootView: View {
     }
 
     private func applyResolution(_ resolution: OutputResolution) {
-        switch camera.mode {
-        case .superPixel: camera.superResolution = resolution
-        case .macro: camera.macroResolution = resolution
-        default: camera.standardResolution = resolution
-        }
+        // 统一走 controller 的入口：点一次档位就落一次记忆，下次打开还是这一档。
+        camera.selectResolution(resolution)
     }
 
     private var preview: some View {
