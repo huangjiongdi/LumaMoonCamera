@@ -20,12 +20,18 @@ concurrency:
 jobs:
   swift-test:
     name: Swift compile and logic tests
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode
-        run: sudo xcode-select -s /Applications/Xcode_16.2.app/Contents/Developer
+        run: |
+          if [ -d /Applications/Xcode_16.2.app ]; then
+            sudo xcode-select -s /Applications/Xcode_16.2.app/Contents/Developer
+          else
+            sudo xcode-select -s "$(ls -d /Applications/Xcode*.app | sort -V | tail -1)/Contents/Developer"
+          fi
+          xcodebuild -version
       - name: Generate project
         run: |
           brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
@@ -59,7 +65,7 @@ jobs:
     if: ${{ !inputs.validation_only }}
     name: Convert, infer, archive, sign and release
     needs: [swift-test]
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
@@ -109,7 +115,12 @@ jobs:
           PY
       - name: Select Xcode and generate project
         run: |
-          sudo xcode-select -s /Applications/Xcode_16.2.app/Contents/Developer
+          if [ -d /Applications/Xcode_16.2.app ]; then
+            sudo xcode-select -s /Applications/Xcode_16.2.app/Contents/Developer
+          else
+            sudo xcode-select -s "$(ls -d /Applications/Xcode*.app | sort -V | tail -1)/Contents/Developer"
+          fi
+          xcodebuild -version
           brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
           brew list xcbeautify >/dev/null 2>&1 || brew install xcbeautify
           xcodegen generate --spec project.yml
