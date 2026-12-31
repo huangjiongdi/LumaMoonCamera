@@ -136,7 +136,7 @@ actor PhotoProcessor {
             // 只会让轮廓更立，不会把噪点描成油。
             effort = ProcessingEffort(overlap: effort.overlap,
                                       budgetScale: effort.budgetScale,
-                                      sharpenGain: min(0.8, effort.sharpenGain + 0.06),
+                                      sharpenGain: min(0.92, effort.sharpenGain + 0.06),
                                       dualStageSharpen: false,
                                       highZoomPolish: true,
                                       detailMix: min(0.4, effort.detailMix + 0.04))
