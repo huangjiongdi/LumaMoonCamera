@@ -63,6 +63,18 @@ final class CameraController: NSObject, ObservableObject {
     private var zoomRequests = ZoomRequestState()
     private var lastReportedProgress = 0.0
 
+    // MARK: - 实时 AI 超清望远
+    private let videoOutput = AVCaptureVideoDataOutput()
+    private let videoQueue = DispatchQueue(label: "camera.video-frames", qos: .userInitiated)
+    private let realtimeEnhancer = RealtimeZoomEnhancer()
+    private var videoOutputAttached = false
+    /// 供视频队列读取，故意不是 @Published：后台线程每帧都读它。
+    private var realtimeActiveFlag = false
+    /// 30× 门槛：低于它不接实时超清，省电也省热。
+    static let realtimeSuperResZoomThreshold: CGFloat = 30
+    @Published private(set) var realtimeSuperResActive = false
+    @Published private(set) var realtimeSuperResNote = ""
+
     private final class CaptureGroup {
         var options: ProcessingOptions
         let expected: Int
@@ -112,6 +124,7 @@ final class CameraController: NSObject, ObservableObject {
                 DispatchQueue.main.async {
                     self.isSessionRunning = self.session.isRunning
                     self.statusMessage = self.session.isRunning ? "轻点快门拍摄" : "相机启动失败，请重新进入应用"
+                    self.updateRealtimeSuperResIfNeeded()
                 }
             }
         }
@@ -153,29 +166,47 @@ final class CameraController: NSObject, ObservableObject {
             self.applyDeviceTuning(self.tuning)
             self.setZoomInternal(targetZoom)
         }
+        // 模式切换后重新评估实时超清：月亮模式不接，拍照与超高倍率接。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.updateRealtimeSuperResIfNeeded() }
     }
 
-    func setZoom(_ value: CGFloat) {
-        guard !isCapturing else { return }
-        let clamped: CGFloat
+    /// 拖动中调用：只落设备与预览层，绝不写 @Published，SwiftUI 一次都不重建。
+    func setZoom(_ value: CGFloat) { submitZoom(value, commit: false) }
+
+    /// 手指离开、点档位、切模式时调用：落设备并刷新一次界面状态。
+    func commitZoom(_ value: CGFloat) { submitZoom(value, commit: true) }
+
+    func clampDisplayZoom(_ value: CGFloat) -> CGFloat {
         switch mode {
-        case .moon: clamped = min(CameraZoomMapping.moonMaximumDisplayZoom, max(CameraZoomMapping.telephotoDisplayZoom, value))
-        case .superPixel, .photo: clamped = min(CameraZoomMapping.maximumDisplayZoom, max(0.5, value))
+        case .moon:
+            return min(CameraZoomMapping.moonMaximumDisplayZoom,
+                       max(CameraZoomMapping.telephotoDisplayZoom, value))
+        case .superPixel:
+            return CameraZoomMapping.nearestNativeZoom(
+                to: min(CameraZoomMapping.maximumDisplayZoom, max(0.5, value)))
+        case .photo:
+            return min(CameraZoomMapping.maximumDisplayZoom, max(0.5, value))
         }
-        let target = mode == .superPixel ? CameraZoomMapping.nearestNativeZoom(to: clamped) : clamped
-        // 这里本来就在主线程，直接同步写，别再多绕一圈 runloop：
-        // 拖动时每帧两次主线程写入是 UI 卡顿的放大器。
-        if Thread.isMainThread {
-            if abs(displayZoom - target) > 0.0005 { displayZoom = target }
-        } else {
-            DispatchQueue.main.async { self.displayZoom = target }
+    }
+
+    private func submitZoom(_ value: CGFloat, commit: Bool) {
+        guard !isCapturing else { return }
+        let target = clampDisplayZoom(value)
+        if commit {
+            zoomLock.lock(); pendingPublishUI = true; zoomLock.unlock()
+            if Thread.isMainThread {
+                if abs(displayZoom - target) > 0.0005 { displayZoom = target }
+            } else {
+                DispatchQueue.main.async {
+                    if abs(self.displayZoom - target) > 0.0005 { self.displayZoom = target }
+                }
+            }
         }
         zoomLock.lock()
         let shouldSchedule = zoomRequests.enqueue(target)
         zoomLock.unlock()
         guard shouldSchedule else { return }
-        // 20ms 合并窗口：拖动 120Hz 时实际只按 50Hz 落设备，避免在跨镜头切换点上
-        // 连续高频写 videoZoomFactor 把 session 拖住。
+        // 20ms 合并窗口：120Hz 拖动只按 50Hz 落设备，跨镜头切换点上不会把 session 拖住。
         sessionQueue.asyncAfter(deadline: .now() + 0.02) { self.drainZoomRequests() }
     }
 
@@ -183,15 +214,26 @@ final class CameraController: NSObject, ObservableObject {
         while true {
             zoomLock.lock()
             let next = zoomRequests.next()
+            let publish = pendingPublishUI
+            pendingPublishUI = false
             zoomLock.unlock()
-            guard let requested = next else { return }
-            setZoomInternal(requested)
+            guard let requested = next else {
+                // 队列空了但还欠一次界面刷新（手指在两次采样之间离开时会走到这里）。
+                if publish { publishZoomState() }
+                return
+            }
+            setZoomInternal(requested, publishUI: publish)
         }
+    }
+
+    private func publishZoomState() {
+        setZoomInternal(lastRequestedDisplay, publishUI: true)
     }
 
     private func resetZoomRequests() {
         zoomLock.lock()
         zoomRequests.reset()
+        pendingPublishUI = false
         zoomLock.unlock()
     }
 
@@ -213,6 +255,8 @@ final class CameraController: NSObject, ObservableObject {
     func capturePhoto() {
         guard !isCapturing, isSessionRunning, !authorizationDenied else { return }
         isCapturing = true
+        // 拍摄期间先把实时超清的视频流摘掉，别让两路同时吃 session 和内存。
+        updateRealtimeSuperResIfNeeded()
         UIApplication.shared.isIdleTimerDisabled = true
         processingProgress = 0
         lastReportedProgress = 0
@@ -303,15 +347,18 @@ final class CameraController: NSObject, ObservableObject {
         defer { session.commitConfiguration() }
         session.sessionPreset = .photo
 
-        let device = AVCaptureDevice.default(.builtInTripleCamera, for: .video, position: .back)
-            ?? AVCaptureDevice.default(.builtInDualWideCamera, for: .video, position: .back)
+        // 只连物理镜头，绝不连虚拟多摄：虚拟设备在 5× 交接点会切传感器，那是 session 级
+        // 重配置，拖动时经过就把整机拖死。这里改为三颗镜头池 + 按倍率锁定其中一颗。
+        physicalDevices = Self.discoverLenses()
+        let device = physicalDevices[.wide]
             ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
-            ?? AVCaptureDevice.default(.builtInTelephotoCamera, for: .video, position: .back)
+            ?? AVCaptureDevice.default(.builtInDualWideCamera, for: .video, position: .back)
             ?? AVCaptureDevice.default(.builtInUltraWideCamera, for: .video, position: .back)
         guard let device else {
             DispatchQueue.main.async { self.statusMessage = "未找到可用后置相机" }
             return
         }
+        lockedLens = .wide
 
         if videoDeviceInput?.device != device {
             if let old = videoDeviceInput { session.removeInput(old); videoDeviceInput = nil }
@@ -331,9 +378,8 @@ final class CameraController: NSObject, ObservableObject {
             session.addOutput(photoOutput)
         }
         photoOutput.maxPhotoQualityPrioritization = .quality
-        // 虚拟多摄的基准焦段直接决定“显示倍率 → 设备倍率”的换算。constituentDevices 的顺序
-        // 在不同机型/系统版本上并不一致，先给一个默认值，等 session 跑起来后用一次实拍观察校准。
-        deviceUnit = CameraZoomMapping.deviceUnit(ultraWideIsBase: device.constituentDevices.first?.deviceType == .builtInUltraWideCamera)
+        // 物理镜头方案没有“虚拟设备基准”问题：1.0 就是这颗镜头自己的光学视野。
+        deviceUnit = 1
         if #available(iOS 16.0, *) {
             var seen = Set<Int>()
             var dims: [CMVideoDimensions] = []
@@ -410,67 +456,256 @@ final class CameraController: NSObject, ObservableObject {
         return settings
     }
 
-    private func setZoomInternal(_ requestedDisplayZoom: CGFloat) {
-        guard let device = videoDeviceInput?.device else { return }
-        let requested: CGFloat
-        switch sessionMode {
-        case .moon:
-            requested = min(CameraZoomMapping.moonMaximumDisplayZoom,
-                            max(CameraZoomMapping.telephotoDisplayZoom, requestedDisplayZoom))
-        case .superPixel: requested = CameraZoomMapping.nearestNativeZoom(to: requestedDisplayZoom)
-        case .photo: requested = min(CameraZoomMapping.maximumDisplayZoom, max(0.5, requestedDisplayZoom))
-        }
-        lastRequestedDisplay = requested
-        var plan = CameraZoomPlan(nativeFactor: 1, extraCrop: 1)
-        do {
-            try device.lockForConfiguration()
-            defer { device.unlockForConfiguration() }
-            // 变焦上限必须在 lock 之后读取：48MP 格式的 videoMaxZoomFactor 只有 1× 左右，
-            // 锁之前读到的旧值会让赋值越界，AVFoundation 会抛 Objective-C 异常，Swift 接不住直接闪退。
-            let cap = max(1, min(device.activeFormat.videoMaxZoomFactor, device.maxAvailableVideoZoomFactor))
-            plan = CameraZoomMapping.plan(
-                requested: requested,
-                mode: sessionMode,
-                maximumNative: cap,
-                deviceUnit: deviceUnit
-            )
-            let lower = max(0.5, device.minAvailableVideoZoomFactor)
-            let safe = min(max(plan.nativeFactor, lower), min(cap, device.maxAvailableVideoZoomFactor))
-            let current = device.videoZoomFactor
-            // 5× 长焦的门槛是设备坐标里的切换点：跨过它 AVFoundation 要换物理镜头。
-            // 直接用 videoZoomFactor 硬跳会让 session 在切换瞬间被反复打断，表现就是
-            // 拖到 5× 附近整机 UI 冻住、只有取景框还在动。跨点时改用受控 ramp 平滑过去。
-            let telephoto = min(max(CameraZoomMapping.telephotoDisplayZoom * max(0.5, deviceUnit), lower), cap)
-            let crossesTelephoto = (current < telephoto - 0.02 && safe >= telephoto - 0.001)
-                || (current > telephoto + 0.02 && safe <= telephoto + 0.001)
-            if crossesTelephoto {
-                if device.isRampingVideoZoom { device.cancelVideoZoomRamp() }
-                device.ramp(toVideoZoomFactor: safe, withRate: 8)
-            } else if device.isRampingVideoZoom {
-                device.cancelVideoZoomRamp()
-                if abs(current - safe) > 0.001 { device.videoZoomFactor = safe }
-            } else if abs(current - safe) > 0.001 {
-                device.videoZoomFactor = safe
-            }
-        } catch {
-            DispatchQueue.main.async { self.statusMessage = "镜头或变焦暂不可用，请重试" }
+    /// 5× 交接静止带：显示倍率 4.6–5.4 时设备端固定在带下沿（低于 switchOver 点），
+    /// 视觉上由预览层放大 1.0–1.17 倍补足。整段拖动里设备最多切换一次，绝不每帧来回切。
+    private static let handoffBand: ClosedRange<CGFloat> = 4.6...5.4
+    private var handoffHoldDevice: CGFloat?
+    /// 三颗物理镜头（0.5× / 1× / 5×）与当前锁定的那一颗。
+    /// 锁定后只改这颗镜头的设备变焦，不换 input、不裁切、不自动切镜头。
+    private var physicalDevices: [ZoomLens: AVCaptureDevice] = [:]
+    private var lockedLens: ZoomLens = .wide
+    private var pendingPublishUI = false
+    private var currentPreviewScale: CGFloat = 1
+    weak var previewView: PreviewUIView?
+
+    func attachPreview(_ view: PreviewUIView) {
+        previewView = view
+        let scale = currentPreviewScale
+        view.applyZoomScale(scale)
+    }
+
+    private func applyPreviewScale(_ scale: CGFloat) {
+        currentPreviewScale = scale
+        // 只改 CALayer 的仿射变换，走 CATransaction 关动画，完全绕开 SwiftUI 状态。
+        previewView?.applyZoomScale(scale)
+    }
+
+    // MARK: - 实时 AI 超清望远
+
+    /// 只有放大到 30× 以上、且设置里开着、且不在月亮模式时才接视频流。
+    func updateRealtimeSuperResIfNeeded() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.updateRealtimeSuperResIfNeeded() }
             return
         }
-        let lensState = currentLensState(device: device, nativeFactor: plan.nativeFactor)
+        let wants = tuning.realtimeSuperResEnabled
+            && mode != .moon
+            && displayZoom >= Self.realtimeSuperResZoomThreshold
+            && isSessionRunning
+            && !isCapturing
+        guard wants != realtimeSuperResActive else {
+            if !wants { realtimeSuperResNote = "" }
+            return
+        }
+        realtimeSuperResActive = wants
+        realtimeActiveFlag = wants
+        if wants {
+            configureRealtimeCallbacks()
+            realtimeSuperResNote = "正在接入实时超清…"
+        } else {
+            realtimeSuperResNote = ""
+            previewView?.showEnhanced(nil)
+            realtimeEnhancer.reset()
+        }
+        sessionQueue.async { self.setVideoOutputAttached(wants) }
+    }
+
+    /// 取景框上方胶囊的开关。
+    func toggleRealtimeSuperRes() {
+        tuning.realtimeSuperResEnabled.toggle()
+        applyTuning()
+        updateRealtimeSuperResIfNeeded()
+        CameraHaptics.light()
+    }
+
+    private func configureRealtimeCallbacks() {
+        realtimeEnhancer.onResult = { [weak self] image, note, fps in
+            guard let self else { return }
+            self.previewView?.showEnhanced(image)
+            if image != nil {
+                self.realtimeSuperResNote = String(format: "%@ · %.1f fps", note, fps)
+            } else {
+                self.realtimeSuperResNote = ""
+            }
+        }
+    }
+
+    private func setVideoOutputAttached(_ attached: Bool) {
+        dispatchPrecondition(condition: .onQueue(sessionQueue))
+        guard attached != videoOutputAttached else { return }
+        if attached {
+            session.beginConfiguration()
+            let added = session.canAddOutput(videoOutput)
+            if added {
+                session.addOutput(videoOutput)
+                videoOutput.alwaysDiscardsLateVideoFrames = true
+                if let connection = videoOutput.connection(with: .video),
+                   connection.isVideoRotationAngleSupported(90) {
+                    connection.videoRotationAngle = 90
+                }
+            }
+            session.commitConfiguration()
+            guard added else { return }
+            videoOutput.setSampleBufferDelegate(self, queue: videoQueue)
+            videoOutputAttached = true
+        } else {
+            videoOutput.setSampleBufferDelegate(nil, queue: nil)
+            session.beginConfiguration()
+            session.removeOutput(videoOutput)
+            session.commitConfiguration()
+            videoOutputAttached = false
+        }
+    }
+
+    private func setZoomInternal(_ requestedDisplayZoom: CGFloat, publishUI: Bool = true) {
+        let requested = clampDisplayZoom(requestedDisplayZoom)
+        lastRequestedDisplay = requested
+        guard physicalDevices.isEmpty == false else { return }
+        let lensForRequest = sessionMode == .moon ? ZoomLens.tele : ZoomLens.lens(forDisplay: requested)
+        // 用设备级上限，不用 activeFormat 的上限：48MP 格式的 videoMaxZoomFactor 只有 1× 左右。
+        let maximumNative = max(1, physicalDevices[lensForRequest]?.maxAvailableVideoZoomFactor ?? 32)
+        let plan = CameraZoomMapping.plan(
+            requested: requested,
+            mode: sessionMode,
+            maximumNative: maximumNative
+        )
+        guard switchToLens(plan.lens, display: requested) else {
+            DispatchQueue.main.async { self.statusMessage = "该焦段的物理镜头暂不可用" }
+            return
+        }
+        if let device = videoDeviceInput?.device {
+            applyNativeZoom(plan.nativeFactor, on: device)
+        }
+        handoffHoldDevice = nil
+        // 锁定镜头方案下画面完全由设备变焦决定，预览层不再叠加放大，避免“设备没变、画面却跳”。
+        DispatchQueue.main.async { self.applyPreviewScale(1) }
+        let nativeFactor = plan.nativeFactor
+        let extraCrop = plan.extraCrop
+        let lens = plan.lens
+        guard publishUI else { return }
         let sampling = samplingText(display: requested)
         let highResStop = sessionMode != .moon
+            && lens == .wide
             && abs(requested - 1) < 0.03
             && highResCaptureFormat != nil
             && highResolutionVerified[requested] != false
         DispatchQueue.main.async {
-            // 拖动时这些值每帧都在变，只有真正变了才发通知，避免整棵界面树每帧重建。
             if abs(self.displayZoom - requested) > 0.0005 { self.displayZoom = requested }
-            if abs(self.nativeZoom - plan.nativeFactor) > 0.01 { self.nativeZoom = plan.nativeFactor }
-            if abs(self.extraDigitalCrop - plan.extraCrop) > 0.01 { self.extraDigitalCrop = plan.extraCrop }
-            if self.activeLensDescription != lensState.description { self.activeLensDescription = lensState.description }
-            if self.nativeLensConfirmed != lensState.confirmed { self.nativeLensConfirmed = lensState.confirmed }
+            if abs(self.nativeZoom - nativeFactor) > 0.01 { self.nativeZoom = nativeFactor }
+            if abs(self.extraDigitalCrop - extraCrop) > 0.01 { self.extraDigitalCrop = extraCrop }
+            let desc = "\(lens.title) \(String(format: "%.1f", requested))×"
+            if self.activeLensDescription != desc { self.activeLensDescription = desc }
+            if self.nativeLensConfirmed != true { self.nativeLensConfirmed = true }
             if self.samplingLabel != sampling { self.samplingLabel = sampling }
             if self.samplingIsHighRes != highResStop { self.samplingIsHighRes = highResStop }
+            self.updateRealtimeSuperResIfNeeded()
+        }
+    }
+
+    /// 三颗物理镜头的发现结果。虚拟多摄在这里是故意不用的。
+    private static func discoverLenses() -> [ZoomLens: AVCaptureDevice] {
+        var map: [ZoomLens: AVCaptureDevice] = [:]
+        let wanted: [(ZoomLens, AVCaptureDevice.DeviceType)] = [
+            (.ultraWide, .builtInUltraWideCamera),
+            (.wide, .builtInWideAngleCamera),
+            (.tele, .builtInTelephotoCamera)
+        ]
+        for (lens, type) in wanted {
+            let discovery = AVCaptureDevice.DiscoverySession(deviceTypes: [type], mediaType: .video, position: .back)
+            if let device = discovery.devices.first { map[lens] = device }
+        }
+        return map
+    }
+
+    /// 换到另一颗物理镜头。只有跨倍率区间才会真正换 input，区间内部只改那颗镜头的设备变焦。
+    @discardableResult
+    private func switchToLens(_ lens: ZoomLens, display: CGFloat) -> Bool {
+        dispatchPrecondition(condition: .onQueue(sessionQueue))
+        guard let target = physicalDevices[lens] else {
+            // 没有这颗镜头就退到当前锁定的镜头，不裁切、不假装有长焦。
+            return lens == lockedLens
+        }
+        if videoDeviceInput?.device === target {
+            lockedLens = lens
+            return true
+        }
+        let previous = videoDeviceInput
+        session.beginConfiguration()
+        if let previous { session.removeInput(previous) }
+        guard let input = try? AVCaptureDeviceInput(device: target), session.canAddInput(input) else {
+            if let previous, session.canAddInput(previous) {
+                session.addInput(previous)
+                videoDeviceInput = previous
+            }
+            session.commitConfiguration()
+            return false
+        }
+        session.addInput(input)
+        videoDeviceInput = input
+        lockedLens = lens
+        prepareFormats(for: target)
+        session.commitConfiguration()
+        if let connection = photoOutput.connection(with: .video), connection.isVideoRotationAngleSupported(90) {
+            connection.videoRotationAngle = 90
+        }
+        return true
+    }
+
+    /// 针对指定镜头准备采集格式与尺寸。必须在 session 配置事务内调用。
+    @available(iOS 16.0, *)
+    private func prepareFormats(for device: AVCaptureDevice) {
+        var seen = Set<Int>()
+        var dims: [CMVideoDimensions] = []
+        for format in device.formats {
+            for dimension in format.supportedMaxPhotoDimensions {
+                let key = Int(dimension.width) << 20 | Int(dimension.height)
+                if seen.insert(key).inserted { dims.append(dimension) }
+            }
+        }
+        dims.sort { area($0) < area($1) }
+        zoomPhotoDimensions = dims.min { abs(area($0) - 12_000_000) < abs(area($1) - 12_000_000) }
+        // 48MP 只有主摄的传感器有；超广角与长焦物理上就是 12MP，这里不给它们挂 48MP 尺寸。
+        let isWide = device === physicalDevices[.wide]
+        highResolutionDimensions = isWide ? dims.last(where: { area($0) >= 40_000_000 }) : nil
+        let zoomCandidates = device.formats.filter { format in
+            guard let zoom = zoomPhotoDimensions else { return false }
+            return format.supportedMaxPhotoDimensions.contains { $0.width == zoom.width && $0.height == zoom.height }
+        }
+        baseCaptureFormat = zoomCandidates.max { $0.videoMaxZoomFactor < $1.videoMaxZoomFactor } ?? device.activeFormat
+        highResCaptureFormat = isWide
+            ? device.formats
+                .filter { format in
+                    let size = format.formatDescription.dimensions
+                    let ratio = Double(size.width) / Double(max(1, size.height))
+                    return abs(ratio - 4.0 / 3.0) < 0.03
+                        && format.supportedMaxPhotoDimensions.contains { area($0) >= 40_000_000 }
+                }
+                .max { area($0.formatDescription.dimensions) < area($1.formatDescription.dimensions) }
+            : nil
+        captureFormatIsHighRes = false
+        if let base = baseCaptureFormat, device.activeFormat !== base {
+            if (try? device.lockForConfiguration()) != nil {
+                device.activeFormat = base
+                device.unlockForConfiguration()
+            }
+        }
+        if let target = zoomPhotoDimensions {
+            photoOutput.maxPhotoDimensions = target
+        }
+    }
+
+    /// 只在这颗镜头内部做数字变焦，绝不跨镜头、绝不做后处理裁切。
+    private func applyNativeZoom(_ native: CGFloat, on device: AVCaptureDevice) {
+        do {
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
+            let cap = max(1, min(device.activeFormat.videoMaxZoomFactor, device.maxAvailableVideoZoomFactor))
+            let floor = max(1, device.minAvailableVideoZoomFactor)
+            let value = min(cap, max(floor, native))
+            if device.isRampingVideoZoom { device.cancelVideoZoomRamp() }
+            if abs(device.videoZoomFactor - value) > 0.0008 { device.videoZoomFactor = value }
+        } catch {
+            DispatchQueue.main.async { self.statusMessage = "这颗镜头的变焦暂不可用，请重试" }
         }
     }
 
@@ -501,11 +736,12 @@ final class CameraController: NSObject, ObservableObject {
               let zoomDims = zoomPhotoDimensions,
               high.width != zoomDims.width,
               let device = videoDeviceInput?.device else { return false }
-        let isNativeStop = abs(display - 1) < 0.03
+        // 只有锁定在主摄、且正好停在 1× 这一档，才真的能出 48MP 母版。
+        let isNativeStop = lockedLens == .wide && abs(display - 1) < 0.03
         guard isNativeStop, highResolutionVerified[display] != false,
               let highFormat = highResCaptureFormat,
               switchCaptureFormat(highFormat, device: device) else {
-            // 非原生档位或没有可用的 48MP 格式：先回到变焦友好的 12MP 再拍。
+            // 非主摄档位或没有可用的 48MP 格式：先回到变焦友好的 12MP 再拍。
             restoreBaseCaptureFormat(display: display)
             return false
         }
@@ -514,20 +750,10 @@ final class CameraController: NSObject, ObservableObject {
         do {
             try device.lockForConfiguration()
             let cap = min(device.activeFormat.videoMaxZoomFactor, device.maxAvailableVideoZoomFactor)
-            let floorZoom = device.minAvailableVideoZoomFactor
-            // 先把变焦压到 1.0，看这颗镜头在这一尺寸下 1.0 对应哪颗 constituent。
-            device.videoZoomFactor = max(floorZoom, min(1, cap))
-            device.unlockForConfiguration()
-            // 给 session 一帧时间更新 activePrimaryConstituent。
-            Thread.sleep(forTimeInterval: 0.18)
-            let primary = device.activePrimaryConstituent?.deviceType
-            let formatUnit: CGFloat = primary == .builtInUltraWideCamera ? 2 : 1
-            let target = display * formatUnit
-            try device.lockForConfiguration()
-            let applied = min(max(target, floorZoom), cap)
-            // 只有 1.0 落在广角（formatUnit == 1）才说明这个尺寸由主摄出图；
-            // 焦距偏差超过 6% 说明变焦被锁死、够不到目标镜头，两种情况都退回 12MP。
-            if formatUnit == 1, abs(applied - target) <= 0.06 * max(0.5, target) {
+            let floorZoom = max(1, device.minAvailableVideoZoomFactor)
+            // 物理主摄的 1.0 就是它自己的光学视野，不需要再猜 constituent，直接落 1.0。
+            let applied = min(cap, max(floorZoom, display))
+            if abs(applied - display) <= 0.06 * max(0.5, display) {
                 device.videoZoomFactor = applied
                 ok = true
             }
@@ -583,8 +809,8 @@ final class CameraController: NSObject, ObservableObject {
                 try device.lockForConfiguration()
                 device.activeFormat = base
                 let cap = max(1, min(device.activeFormat.videoMaxZoomFactor, device.maxAvailableVideoZoomFactor))
-                let desired = max(0.5, display) * max(0.5, deviceUnit)
-                device.videoZoomFactor = min(max(min(desired, cap), device.minAvailableVideoZoomFactor), cap)
+                let desired = max(0.5, display) / max(0.5, lockedLens.displayBase)
+                device.videoZoomFactor = min(max(min(desired, cap), max(1, device.minAvailableVideoZoomFactor)), cap)
                 device.unlockForConfiguration()
             } catch {
                 session.commitConfiguration()
@@ -598,19 +824,21 @@ final class CameraController: NSObject, ObservableObject {
     }
 
     /// 相机界面上的采样标识：显示这一档实际会用的采集母版。
+    /// 判定跟真实锁定的物理镜头走，不再靠虚拟设备的 activePrimaryConstituent 猜。
     private func samplingText(display: CGFloat) -> String {
         guard #available(iOS 16.0, *) else { return "采样 12MP" }
-        if sessionMode == .moon { return "采样 12MP · 5× 长焦" }
-        if abs(display - 0.5) < 0.03 {
+        let lens = sessionMode == .moon ? ZoomLens.tele : ZoomLens.lens(forDisplay: display)
+        switch lens {
+        case .ultraWide:
             return "采样 12MP · 原生超广角"
-        }
-        if abs(display - 1) < 0.03 {
-            guard sessionMode != .moon, highResolutionDimensions != nil, highResCaptureFormat != nil else {
+        case .tele:
+            return "采样 12MP · 原生长焦"
+        case .wide:
+            guard highResolutionDimensions != nil, highResCaptureFormat != nil, abs(display - 1) < 0.03 else {
                 return "采样 12MP · 主摄"
             }
             return highResolutionVerified[1] == false ? "采样 12MP · 主摄 48MP 不可用" : "采样 48MP · 原生主摄"
         }
-        return "采样 12MP · 变焦裁切"
     }
 
     /// 拍完统一回到 12MP 采集，让下一次拖动变焦仍处在变焦友好的格式上。
@@ -646,20 +874,10 @@ final class CameraController: NSObject, ObservableObject {
         }
     }
 
-    /// 只用于状态栏文案；不再据此拦截拍摄。
+    /// 只用于状态栏文案；不再据此拦截拍摄。镜头名直接取锁定的那颗，不去问虚拟设备。
     private func currentLensState(device: AVCaptureDevice, nativeFactor: CGFloat) -> (description: String, confirmed: Bool) {
-        let display = nativeFactor / max(0.5, deviceUnit)
-        let lens: String
-        switch device.activePrimaryConstituent?.deviceType {
-        case .builtInUltraWideCamera: lens = "超广角"
-        case .builtInTelephotoCamera: lens = "长焦"
-        case .builtInWideAngleCamera: lens = "广角"
-        default:
-            if display < 0.9 { lens = "超广角" }
-            else if display >= 4.5 { lens = "长焦" }
-            else { lens = "广角" }
-        }
-        return ("\(lens) \(String(format: "%.1f", display))×", true)
+        let display = nativeFactor * max(0.5, lockedLens.displayBase)
+        return ("\(lockedLens.title) \(String(format: "%.1f", display))×", true)
     }
 
     private func applyDeviceTuning(_ value: CaptureTuning) {
@@ -775,6 +993,8 @@ final class CameraController: NSObject, ObservableObject {
                     let processingMessage = result.warning ?? "已保存 \(group.options.resolution.title) · \(result.usedModel ? "\(result.modelName) 模型" : "兼容增强")"
                     self.statusMessage = save.warning ?? processingMessage
                     CameraHaptics.saved()
+                    // 拍完把 30× 以上的实时超清重新接回去。
+                    self.updateRealtimeSuperResIfNeeded()
                 }
             } catch {
                 await MainActor.run {
@@ -820,6 +1040,16 @@ extension CameraController: AVCapturePhotoCaptureDelegate {
         if let error {
             Task { @MainActor in self.statusMessage = "高质量照片处理提示：\(error.localizedDescription)" }
         }
+    }
+}
+
+extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate {
+    func captureOutput(_ output: AVCaptureOutput,
+                       didOutput sampleBuffer: CMSampleBuffer,
+                       from connection: AVCaptureConnection) {
+        guard output === videoOutput, realtimeActiveFlag else { return }
+        guard let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        realtimeEnhancer.handle(pixelBuffer: buffer)
     }
 }
 
