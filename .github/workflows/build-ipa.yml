@@ -234,13 +234,13 @@ jobs:
         run: |
           set -euo pipefail
           FILES=(artifacts/LumaMoonCamera-iPhone16ProMax.ipa artifacts/SHA256SUMS.txt artifacts/model-report.json)
-          if gh release view v2.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload v2.0 "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          if gh release view v2.1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload v2.1 "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create v2.0 "${FILES[@]}" \
+            gh release create v2.1 "${FILES[@]}" \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
-              --title 'Luma Moon Camera v2.0' \
-              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v2.0 rewrites the zoom pipeline instead of patching it: the app no longer attaches the virtual multi-camera device, so the 5x hand-off can no longer reconfigure the session mid-drag and lock the UI. Three physical lenses are discovered separately and exactly one is locked per band - 0.5-0.9x ultra-wide, 1-4.9x main, 5x and above telephoto - and inside that band only the locked lens changes its own videoZoomFactor. No software centre crop is applied any more, so a capture always comes from the lens you selected and never silently switches to the ultra-wide. The HUD sampling badge follows the locked lens: 48MP native on the 1x main camera, 12MP ultra-wide and 12MP telephoto, because those two sensors are physically 12MP. Moon mode now runs 5x-200x on the telephoto with three-frame disc alignment, an explicitly-labelled synthesised lunar surface, and 12/24MP output only. Super pixel adds a 400MP tier next to 200MP and locks 0.5x / 1x / 5x to the physical ultra-wide, main and telephoto with no cropping or auto-switching. New in this build: gyro-based electronic stabilisation for high zoom (toggle in settings), a 30x+ realtime AI telephoto capsule you can switch on and off, a two-slider model-effort control, a real denoise-super-resolve-sharpen-super-resolve pipeline, 40 capture presets, 20 moon presets and 20 super-pixel presets each labelled with realism and speed stars. Gallery results are written straight into the system Photos library.'
+              --title 'Luma Moon Camera v2.1' \
+              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v2.1 fixes what v2.0 got wrong on the device. Preview sharpness: the capture format is now only switched to a full-field format whose formatDescription is 8MP or larger, so the preview layer keeps the whole sensor view instead of a zoomable but heavily cropped low-resolution format. Mushy 5x-and-above frames: the optical zoom crop happens inside the device, so the old denoise branch never ran and sensor grain went straight into the network; high-zoom frames are now denoised by the real device zoom factor before inference, unsharp has a hard ceiling, the second large-radius pass is disabled above 5x, and the rendered result is blended with the real pixel high-frequency detail so generative texture cannot turn the frame waxy; the final upscale is Lanczos up to 200MP. Settings now persist everything (mode, resolution per mode, model per mode, exposure, white balance, focus, both effort sliders, denoise, EIS, realtime super-res, flash, grid, timer) behind a remembered-settings switch, with a restore-defaults button. Super pixel defaults to Real-ESRGAN Compact. The model picker is a full-length list instead of a menu that truncated the realism and speed stars. Super macro locks the ultra-wide only, 0.5x-60x, 12-200MP, with the same pipeline and the same model set as photo.'
           fi
-          gh release view v2.0 --repo "$GITHUB_REPOSITORY" --json url,assets
+          gh release view v2.1 --repo "$GITHUB_REPOSITORY" --json url,assets
