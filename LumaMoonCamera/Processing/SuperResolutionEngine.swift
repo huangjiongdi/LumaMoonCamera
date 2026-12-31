@@ -62,21 +62,23 @@ final class SuperResolutionEngine {
         return try polish(rendered, effort: effort, tuning: tuning)
     }
 
-    /// 后处理：温和锐化 + 真实细节回注 + 高倍率局部对比，全部走真实 Core Image 计算。
+    /// 后处理：小半径锐化出棱角 + 真实细节回注 + 高倍率局部对比，全部走真实 Core Image 计算。
     func polish(_ image: CGImage, effort: ProcessingEffort, tuning: CaptureTuning, detail: CGImage? = nil) throws -> CGImage {
         var ci = CIImage(cgImage: image)
         let extent = ci.extent
-        if effort.sharpenGain > 0.02 || tuning.sharpening > 0.02 {
-            // 上限从 0.9 压到 0.5：unsharp 超过这个强度，在超分结果上就是一圈光晕加一层油。
-            let fine = min(0.5, 0.15 + effort.sharpenGain * 0.45 + tuning.sharpening * 0.25)
+        if effort.sharpenGain > 0.02 || tuning.sharpening > 0.02 || tuning.edgeSharpenLevel > 0.02 {
+            // v2.2：上限抬到 0.68，半径仍锁在 0.6——只让轮廓变硬（有棱有角），不给白边留空间。
+            let fine = min(0.68, 0.12 + effort.sharpenGain * 0.4
+                           + tuning.sharpening * 0.2 + tuning.edgeSharpenLevel * 0.22)
             ci = ci.applyingFilter("CIUnsharpMask", parameters: [
-                kCIInputRadiusKey: 0.7,
+                kCIInputRadiusKey: 0.6,
                 kCIInputIntensityKey: fine
             ])
             if effort.dualStageSharpen {
+                // 大半径只在小倍率保留，且强度很低：高倍率一旦上大半径就是一圈亮边 + 糊。
                 ci = ci.applyingFilter("CIUnsharpMask", parameters: [
-                    kCIInputRadiusKey: 1.6,
-                    kCIInputIntensityKey: min(0.22, fine * 0.45)
+                    kCIInputRadiusKey: 1.4,
+                    kCIInputIntensityKey: min(0.18, fine * 0.35)
                 ])
             }
         }
@@ -86,7 +88,7 @@ final class SuperResolutionEngine {
         }
         if effort.highZoomPolish {
             ci = ci.applyingFilter("CIColorControls", parameters: [
-                kCIInputContrastKey: 1.03,
+                kCIInputContrastKey: 1.055,
                 kCIInputSaturationKey: 1.02
             ])
         }
@@ -160,12 +162,14 @@ final class SuperResolutionEngine {
                           height: CGFloat(side)).integral.intersection(
             CGRect(x: 0, y: 0, width: image.width, height: image.height))
         guard !rect.isEmpty, let tile = image.cropping(to: rect) else { throw ProcessingError.tileFailed }
+        // 实时预览也走"先降噪、再出棱角、最后超分"：预览再软就等于没开这个功能。
+        let previewTuning = CaptureTuning(sharpening: 0.55, noiseReduction: 0.55, edgeSharpenLevel: 0.7)
         let previewEffort = ProcessingEffort(overlap: 8, budgetScale: 0.6,
-                                             sharpenGain: 0.32, dualStageSharpen: false,
-                                             highZoomPolish: true)
-        let input = try makeInputBuffer(tile: tile, tuning: CaptureTuning(), effort: previewEffort)
+                                             sharpenGain: 0.52, dualStageSharpen: false,
+                                             highZoomPolish: true, detailMix: 0.22)
+        let input = try makeInputBuffer(tile: tile, tuning: previewTuning, effort: previewEffort)
         let output = try predict(model: model, input: input)
-        return try polish(output, effort: previewEffort, tuning: CaptureTuning())
+        return try polish(output, effort: previewEffort, tuning: previewTuning)
     }
 
     private func renderTiled(
@@ -288,20 +292,17 @@ final class SuperResolutionEngine {
         // border, which can destabilize transformer/GAN models on tiny high-zoom crops.
         image = image.transformed(by: CGAffineTransform(translationX: 0, y: CGFloat(tileSize - tile.height)))
         image = image.clampedToExtent().cropped(to: canvas)
-        let highZoom = effort.detailMix > 0.24
-        if tuning.noiseReduction > 0.05 {
-            image = image.applyingFilter("CINoiseReduction", parameters: [
-                "inputNoiseLevel": 0.006 + tuning.noiseReduction * (highZoom ? 0.03 : 0.018),
-                "inputSharpness": highZoom ? 0.2 : 0.35 + tuning.sharpening * 0.4
-            ])
-        }
-        // 高倍率绝不在送网络之前做锐化：软输入上先锐化，噪点会被描成一层硬边，超分再一放大就是涂抹。
-        if !highZoom, tuning.sharpening > 0.02 || effort.sharpenGain > 0.3 {
-            image = image.applyingFilter("CIUnsharpMask", parameters: [
-                kCIInputRadiusKey: 0.65,
-                kCIInputIntensityKey: min(0.3, tuning.sharpening * 0.3 + effort.sharpenGain * 0.1)
-            ])
-        }
+        // 先降噪：高倍率更狠一点，把会被 4× 放大的彩噪先压掉。
+        image = image.applyingFilter("CINoiseReduction", parameters: [
+            "inputNoiseLevel": 0.006 + tuning.noiseReduction * 0.03,
+            "inputSharpness": 0.25
+        ])
+        // 再锐化出棱角，然后才送网络。降噪之后边缘已经干净，这时小半径强锐化得到的是硬轮廓；
+        // 半径固定 0.55px，避免大半径 unsharp 把边缘糊成一圈白边。
+        image = image.applyingFilter("CIUnsharpMask", parameters: [
+            kCIInputRadiusKey: 0.55,
+            kCIInputIntensityKey: min(0.75, tuning.edgeSharpenLevel * 0.6 + tuning.sharpening * 0.15)
+        ])
         context.render(image.cropped(to: canvas), to: buffer, bounds: canvas, colorSpace: colorSpace)
         return buffer
     }
