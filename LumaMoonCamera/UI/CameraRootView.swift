@@ -6,7 +6,7 @@ struct CameraRootView: View {
     @State private var showSettings = false
     @State private var showExposure = false
     @State private var zoomRingExpanded = false
-    @State private var zoomDragBase: CGFloat?
+    @StateObject private var zoomDriver = ZoomDriver()
     @State private var showGallery = false
     @State private var showLevel = false
 
@@ -93,7 +93,7 @@ struct CameraRootView: View {
     }
 
     private var resolutionPicker: some View {
-        // 主界面一行排开 12 / 24 / 48 / 50 / 64 / 100；高像素模式只剩 200MP 一档。
+        // 主界面一行排开 12 / 24 / 48 / 50 / 64 / 100；高像素模式是 200MP 与 400MP 两档。
         HStack(spacing: 5) {
             ForEach(camera.mode == .superPixel ? OutputResolution.superPixel : OutputResolution.standard) { resolution in
                 let selected = camera.mode == .superPixel ? camera.superResolution == resolution : camera.standardResolution == resolution
@@ -120,7 +120,9 @@ struct CameraRootView: View {
 
     private var preview: some View {
         ZStack {
-            CameraPreviewView(session: camera.session, extraDigitalZoom: camera.extraDigitalCrop)
+            CameraPreviewView(session: camera.session) { view in
+                camera.attachPreview(view)
+            }
                 .aspectRatio(3 / 4, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 15).stroke(Color.white.opacity(0.12), lineWidth: 1))
@@ -178,7 +180,7 @@ struct CameraRootView: View {
                 .allowsHitTesting(false)
 
             if camera.mode == .moon {
-                Text("5×–200× 长焦裁切 · 3 帧融合 · 生成纹理由模型推测")
+                Text("5×–200× 长焦裁切 · 3 帧按圆形光源圆心对齐 · 环形山为程序化模拟纹理")
                     .font(.caption)
                     .padding(7)
                     .background(.black.opacity(0.55), in: Capsule())
@@ -186,12 +188,49 @@ struct CameraRootView: View {
                     .padding(.top, 14)
                     .allowsHitTesting(false)
             }
+            // 30× 以上才出现的实时超清望远胶囊：点一下就能开关。
+            if camera.mode != .moon, camera.displayZoom >= CameraController.realtimeSuperResZoomThreshold {
+                VStack(spacing: 4) {
+                    Button { camera.toggleRealtimeSuperRes() } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: camera.tuning.realtimeSuperResEnabled ? "sparkles" : "slash.circle")
+                            Text(camera.tuning.realtimeSuperResEnabled ? "AI 超清望远 已开" : "AI 超清望远 已关")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(camera.tuning.realtimeSuperResEnabled
+                                                   ? Color.yellow.opacity(0.92)
+                                                   : Color.black.opacity(0.6)))
+                        .foregroundStyle(camera.tuning.realtimeSuperResEnabled ? Color.black : Color.white)
+                    }
+                    .buttonStyle(.plain)
+                    if camera.realtimeSuperResActive, !camera.realtimeSuperResNote.isEmpty {
+                        Text(camera.realtimeSuperResNote)
+                            .font(.caption2)
+                            .foregroundStyle(.yellow)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(.black.opacity(0.55), in: Capsule())
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .padding(.top, 48)
+            }
             if zoomRingExpanded {
                 // 半圆轮盘浮在预览上沿展开，不参与布局，所以预览不会因为展开而跳动。
                 ZoomRingView(
-                    zoom: Binding(get: { camera.displayZoom }, set: { camera.setZoom($0) }),
+                    initialZoom: camera.displayZoom,
                     stops: camera.mode.zoomStops,
                     snapToStops: camera.mode == .superPixel,
+                    onChange: { value in
+                        camera.setZoom(value)
+                        zoomDriver.updateReadout(value)
+                    },
+                    onCommit: { value in
+                        camera.commitZoom(value)
+                        zoomDriver.forceReadout(value)
+                    },
                     onDragStateChanged: { _ in }
                 )
                 .frame(height: 190)
@@ -247,51 +286,21 @@ struct CameraRootView: View {
     private var zoomMinimum: CGFloat { camera.mode.zoomStops.first ?? 0.5 }
     private var zoomMaximum: CGFloat { camera.mode.zoomStops.last ?? 300 }
 
+    /// 变焦胶囊单独成视图：拖动时只有它随读数重建，整棵拍摄界面一动不动。
     private var zoomCapsule: some View {
-        VStack(spacing: 3) {
-            HStack(spacing: 7) {
-                Image(systemName: zoomRingExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                    .font(.system(size: 12, weight: .semibold))
-                Text(zoomLabel(camera.displayZoom))
-                    .font(.system(size: 16, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-            }
-            .foregroundStyle(.black)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 9)
-            .background(Capsule().fill(.yellow))
-            .contentShape(Capsule())
-            .gesture(zoomDrag)
-            .accessibilityLabel("变焦")
-            .accessibilityValue(zoomLabel(camera.displayZoom))
-
-            Text(zoomRingExpanded ? "在弧线上滑动，松手收起" : "按住胶囊上下滑动，展开半圆轮盘变焦")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-        }
+        ZoomCapsuleView(
+            driver: zoomDriver,
+            minimum: zoomMinimum,
+            maximum: zoomMaximum,
+            isExpanded: zoomRingExpanded,
+            readBase: { camera.displayZoom },
+            onExpand: { expanded in
+                withAnimation(.easeOut(duration: 0.16)) { zoomRingExpanded = expanded }
+            },
+            onDrag: { camera.setZoom($0) },
+            onCommit: { camera.commitZoom($0) }
+        )
         .frame(height: 62)
-    }
-
-    /// 按住即展开半圆轮盘，位移直接映射成对数倍率，松手收起。
-    private var zoomDrag: some Gesture {
-        DragGesture(minimumDistance: 0)
-            .onChanged { value in
-                if !zoomRingExpanded {
-                    CameraHaptics.zoomTick()
-                    withAnimation(.easeOut(duration: 0.16)) { zoomRingExpanded = true }
-                }
-                if zoomDragBase == nil { zoomDragBase = camera.displayZoom }
-                guard let base = zoomDragBase else { return }
-                // 上推/右推放大，下推/左推缩小；300pt 走完当前模式的全量程（月亮为 5×–200×）。
-                let progress = Double(value.translation.width - value.translation.height) / 300
-                let span = log(Double(zoomMaximum / zoomMinimum))
-                let target = min(zoomMaximum, max(zoomMinimum, base * CGFloat(exp(progress * span))))
-                camera.setZoom(target)
-            }
-            .onEnded { _ in
-                zoomDragBase = nil
-                withAnimation(.easeOut(duration: 0.16)) { zoomRingExpanded = false }
-            }
     }
 
     private var previewCaption: String {
