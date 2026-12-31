@@ -53,21 +53,25 @@ enum GalleryPipeline {
         case .resuper:
             if let option, let definition = SuperResolutionModelDefinition.all.first(where: { $0.baseID == option.id }) {
                 let engine = SuperResolutionEngine()
+                let tuning = CaptureTuning()
                 working = try engine.process(
                     cg,
                     resolution: .mp12,
                     model: definition,
-                    tuning: CaptureTuning()
+                    tuning: tuning,
+                    effort: ProcessingEffort.make(tuning: tuning, displayZoom: 1)
                 ) { value in progress(0.05 + value * 0.85) }
             }
         case .macro:
             if let option, let definition = SuperResolutionModelDefinition.all.first(where: { $0.baseID == option.id }) {
                 let engine = SuperResolutionEngine()
+                let macroTuning = CaptureTuning(sharpening: 0.6, noiseReduction: 0.3)
                 let upscaled = try engine.process(
                     cg,
                     resolution: .mp12,
                     model: definition,
-                    tuning: CaptureTuning(sharpening: 0.6, noiseReduction: 0.3)
+                    tuning: macroTuning,
+                    effort: ProcessingEffort.make(tuning: macroTuning, displayZoom: 1)
                 ) { value in progress(0.05 + value * 0.75) }
                 working = try sharpenMacro(upscaled, context: context)
             } else {
