@@ -13,6 +13,7 @@
     <key>LSRequiresIPhoneOS</key><true/>
     <key>NSCameraUsageDescription</key><string>用于拍摄照片、实时预览和月亮多帧对齐。</string>
     <key>NSPhotoLibraryAddUsageDescription</key><string>用于把超分处理后的照片保存到系统相册。</string>
+    <key>NSPhotoLibraryUsageDescription</key><string>用于在相册里核对刚保存的照片是否写入成功，并支持再次保存。</string>
     <key>ITSAppUsesNonExemptEncryption</key><false/>
     <key>UIFileSharingEnabled</key><true/>
     <key>LSSupportsOpeningDocumentsInPlace</key><true/>
