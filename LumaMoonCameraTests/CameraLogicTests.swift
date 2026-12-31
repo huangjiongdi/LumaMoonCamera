@@ -553,4 +553,57 @@ final class CameraLogicTests: XCTestCase {
         context.draw(crop, in: CGRect(x: 0, y: 0, width: 1, height: 1))
         return bytes
     }
+
+    // MARK: - v2.1 · 默认模型、高倍率画质取向与设置记忆
+
+    func testSuperPixelDefaultsToRealESRGANCompact() {
+        let model = CaptureMode.superPixel.defaultModel
+        XCTAssertEqual(model.baseID, "RealESRGAN_Compact")
+        XCTAssertTrue(CaptureMode.superPixel.models.contains { $0.id == model.id })
+    }
+
+    func testHighZoomEffortBacksOffSharpeningAndRaisesDetailInjection() {
+        var tuning = CaptureTuning()
+        tuning.detailLevel = 1
+        tuning.effortLevel = 1
+        let normal = ProcessingEffort.make(tuning: tuning, displayZoom: 1)
+        let zoomed = ProcessingEffort.make(tuning: tuning, displayZoom: 12)
+        XCTAssertLessThan(zoomed.sharpenGain, normal.sharpenGain)
+        XCTAssertGreaterThan(zoomed.detailMix, normal.detailMix)
+        XCTAssertFalse(zoomed.dualStageSharpen, "高倍率不再做第二级大半径锐化，那正是涂抹感来源")
+        XCTAssertLessThanOrEqual(zoomed.sharpenGain, 0.7)
+    }
+
+    func testPersistedSettingsRoundTripKeepsEveryField() throws {
+        var tuning = CaptureTuning()
+        tuning.detailLevel = 0.83
+        tuning.effortLevel = 0.24
+        tuning.sharpDenoiseEnabled = false
+        tuning.highZoomEISEnabled = false
+        tuning.realtimeSuperResEnabled = false
+        tuning.jpegInsteadOfHEIF = true
+        var settings = PersistedCameraSettings.fresh
+        settings.tuning = tuning
+        settings.modeRaw = CaptureMode.macro.rawValue
+        settings.standardResolutionRaw = OutputResolution.mp100.rawValue
+        settings.superResolutionRaw = OutputResolution.mp400.rawValue
+        settings.macroResolutionRaw = OutputResolution.mp200.rawValue
+        settings.modelIDs = ["\(CaptureMode.superPixel.rawValue)": CaptureMode.superPixel.defaultModel.id]
+        settings.flashRaw = FlashSetting.off.rawValue
+        settings.showGrid = false
+        settings.timerSeconds = 10
+
+        let data = try JSONEncoder().encode(settings)
+        let decoded = try JSONDecoder().decode(PersistedCameraSettings.self, from: data)
+        XCTAssertEqual(decoded, settings)
+    }
+
+    func testModelLookupFindsStoredIDAndRejectsUnknown() {
+        let id = CaptureMode.superPixel.models[0].id
+        XCTAssertNotNil(CameraSettingsStore.model(id: id, for: .superPixel))
+        XCTAssertEqual(CameraSettingsStore.model(id: CaptureMode.superPixel.defaultModel.id, for: .superPixel)?.baseID,
+                       "RealESRGAN_Compact")
+        XCTAssertNil(CameraSettingsStore.model(id: "NotARealModel@精细", for: .photo))
+        XCTAssertNil(CameraSettingsStore.model(id: nil, for: .photo))
+    }
 }
