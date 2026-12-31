@@ -634,4 +634,76 @@ final class CameraLogicTests: XCTestCase {
         XCTAssertNil(CameraSettingsStore.model(id: "NotARealModel@精细", for: .photo))
         XCTAssertNil(CameraSettingsStore.model(id: nil, for: .photo))
     }
+
+    // MARK: - v2.3 · 降噪/棱角强度必须可验，细节回注必须可调
+
+    func testNoiseAmountRisesWithZoomAndSlider() {
+        // 同倍率下，滑条拉高必须真的更狠——用户三次反馈"滑条没用"，这条守住它。
+        let soft = PhotoProcessor.noiseAmount(digitalReach: 5, noiseReduction: 0.2)
+        let strong = PhotoProcessor.noiseAmount(digitalReach: 5, noiseReduction: 0.9)
+        XCTAssertGreaterThan(strong, soft)
+        // 同滑条下，倍率越高去噪越重。
+        let far = PhotoProcessor.noiseAmount(digitalReach: 40, noiseReduction: 0.9)
+        XCTAssertGreaterThan(far, strong)
+        // 封顶 1，绝不越界。
+        XCTAssertLessThanOrEqual(far, 1)
+        XCTAssertEqual(PhotoProcessor.noiseAmount(digitalReach: 1, noiseReduction: 0), 0.30 * 0.55, accuracy: 0.0001)
+    }
+
+    func testEdgeAmountRisesWithSliderAndHighZoomBoost() {
+        let low = PhotoProcessor.edgeAmount(edgeSharpenLevel: 0.3, digitalReach: 5, boost: false)
+        let high = PhotoProcessor.edgeAmount(edgeSharpenLevel: 0.8, digitalReach: 5, boost: false)
+        XCTAssertGreaterThan(high, low)
+        let boosted = PhotoProcessor.edgeAmount(edgeSharpenLevel: 0.8, digitalReach: 20, boost: true)
+        XCTAssertGreaterThan(boosted, high)
+        XCTAssertLessThanOrEqual(boosted, 1)
+    }
+
+    func testDetailMixLevelDrivesEffortAndKeepsHighZoomFloor() {
+        var tuning = CaptureTuning()
+        tuning.detailMixLevel = 0.1
+        let low = ProcessingEffort.make(tuning: tuning, displayZoom: 1)
+        tuning.detailMixLevel = 0.9
+        let high = ProcessingEffort.make(tuning: tuning, displayZoom: 1)
+        XCTAssertGreaterThan(high.detailMix, low.detailMix, "细节回注滑条要真的改变回注比例")
+        // 高倍率有下限，但滑条拉到顶时仍要能超过它。
+        let zoomedLow = ProcessingEffort.make(tuning: CaptureTuning(detailMixLevel: 0), displayZoom: 40)
+        XCTAssertGreaterThanOrEqual(zoomedLow.detailMix, 0.3)
+        XCTAssertLessThanOrEqual(high.detailMix, 0.9)
+    }
+
+    func testLegacySettingsDecodeFillsDetailMixLevelWithDefault() throws {
+        // 模拟 v2.2 落盘的设置：没有 detailMixLevel 这个新字段。
+        let legacy = """
+        {"exposureBias":-0.3,"manualExposureEnabled":false,"iso":100,"shutterSeconds":0.008,
+         "whiteBalanceKelvin":5500,"manualWhiteBalanceEnabled":false,"focusPosition":0.85,
+         "manualFocusEnabled":false,"sharpening":0.4,"noiseReduction":0.6,
+         "jpegInsteadOfHEIF":false,"detailLevel":0.55,"effortLevel":0.5,
+         "edgeSharpenLevel":0.7,"highZoomEdgeBoost":true,
+         "sharpDenoiseEnabled":true,"highZoomEISEnabled":true,"realtimeSuperResEnabled":true}
+        """
+        let decoded = try JSONDecoder().decode(CaptureTuning.self, from: Data(legacy.utf8))
+        XCTAssertEqual(decoded.edgeSharpenLevel, 0.7, accuracy: 0.0001, "老字段要原样读回")
+        XCTAssertEqual(decoded.detailMixLevel, CaptureTuning().detailMixLevel, accuracy: 0.0001,
+                       "缺失的新字段按默认值补齐，不能让整份设置解码失败")
+    }
+
+    func testCameraBackupStoreOnlyClearsCameraCopies() throws {
+        // 兜底副本的命名前缀必须唯一，否则「清空兜底副本」会连图库导出的成片一起删掉。
+        XCTAssertEqual(PhotoBackupStore.cameraBackupPrefix, "LumaMoon_")
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("BackupStoreTest_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let camera = directory.appendingPathComponent("\(PhotoBackupStore.cameraBackupPrefix)1_abcd.heic")
+        let exported = directory.appendingPathComponent("IMG_0001_sharpen_1700000000.jpg")
+        try Data([0xFF, 0xD8, 0xFF]).write(to: camera)
+        try Data([0xFF, 0xD8, 0xFF]).write(to: exported)
+
+        let stats = PhotoBackupStore.cameraBackupStats(directory: directory)
+        XCTAssertEqual(stats.count, 1, "只统计拍照兜底副本")
+        XCTAssertEqual(PhotoBackupStore.clearCameraBackups(directory: directory), 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: camera.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: exported.path), "图库导出成片必须原样保留")
+    }
 }
