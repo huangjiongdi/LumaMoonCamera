@@ -20,9 +20,9 @@ enum MoonTextureSynthesizer {
               let texture = rgbaContext(width: width, height: height, colorSpace: colorSpace) else { return nil }
         base.interpolationQuality = .high
         base.draw(image, in: CGRect(x: -clipped.origin.x, y: -clipped.origin.y,
-                                    width: image.width, height: image.height))
+                                    width: CGFloat(image.width), height: CGFloat(image.height)))
         texture.setFillColor(CGColor(gray: 0.5, alpha: 1))
-        texture.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        texture.fill(CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
 
         let center = CGPoint(x: disc.center.x - clipped.origin.x, y: disc.center.y - clipped.origin.y)
         let radius = disc.radius
