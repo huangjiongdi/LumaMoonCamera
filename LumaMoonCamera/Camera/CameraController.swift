@@ -399,10 +399,12 @@ final class CameraController: NSObject, ObservableObject {
             displayZoom: displayZoom,
             nativeZoom: nativeZoom
         )
-        // 5× 以上长焦单帧噪点就重，怎么超分都是一脸颗粒：开 EIS 时连拍三帧，
+        // 5× 以上长焦单帧噪点就重，怎么超分都是一脸颗粒：开 EIS 时连拍五帧，
         // 拍完在超分之前做配准平均，噪点和手持抖动一起被压下去（这是压噪最有效的一步）。
+        // 三帧的降噪收益是 1/√3，五帧能再多压约 30% 的随机噪声，代价是慢一点——用户已确认
+        // "内存不够慢一点都行，质量必须完美"。
         let wantsTeleBurst = mode != .moon && tuning.highZoomEISEnabled && max(displayZoom, nativeZoom) >= 5
-        let count = mode == .moon ? 3 : (wantsTeleBurst ? 3 : 1)
+        let count = mode == .moon ? 3 : (wantsTeleBurst ? 5 : 1)
         captureTask?.cancel()
         captureTask = Task { [weak self] in
             guard let self else { return }
@@ -911,10 +913,13 @@ final class CameraController: NSObject, ObservableObject {
         captureFormatIsHighRes = ok
         highResolutionVerified[display] = ok
         let sampling = samplingText(display: display)
+        let isUltraWideSampling = lockedLens == .ultraWide
         DispatchQueue.main.async {
             self.samplingLabel = sampling
             if ok {
-                self.statusMessage = "主摄 48MP 原生采样拍摄"
+                self.statusMessage = isUltraWideSampling
+                    ? "超广角 48MP 原生采样拍摄"
+                    : "主摄 48MP 原生采样拍摄"
             }
         }
         return ok
