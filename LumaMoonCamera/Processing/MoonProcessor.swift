@@ -86,7 +86,7 @@ final class MoonProcessor {
                 fused = textured
                 textureSynthesized = true
             }
-            let padded = paddedMoonRect(rect: discRect(found), image: fused)
+            let padded = paddedMoonRect(discRect(found), image: fused)
             if let cropped = fused.cropping(to: padded) {
                 return MoonProcessingResult(image: cropped, moonDetected: true, framesFused: fusedCount,
                                             discRegistered: discRegistered, textureSynthesized: textureSynthesized)
@@ -193,7 +193,7 @@ final class MoonProcessor {
         // The bitmap has a bottom-left origin.
         let convert: (CGPoint) -> CGPoint = { CGPoint(x: $0.x * scaleToImage,
                                                      y: CGFloat(size) * scaleToImage - $0.y * scaleToImage) }
-        let candidates = boundary.map { convert(CGPoint(x: CGFloat($0.0) + 0.5, y: CGFloat($0.1) + 0.5)) }
+        let candidates = boundary.map { convert(CGPoint(x: $0.x + 0.5, y: $0.y + 0.5)) }
         if let fitted = MoonDiscAlignment.fit(points: candidates) {
             let area = Int((CGFloat.pi * fitted.radius * fitted.radius).rounded())
             return MoonDisc(center: fitted.center, radius: fitted.radius, area: max(area, blob.points.count))
