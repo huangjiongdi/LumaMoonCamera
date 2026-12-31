@@ -1,8 +1,11 @@
+import Foundation
 import SwiftUI
 
 struct CameraSettingsView: View {
     @EnvironmentObject private var camera: CameraController
     @Environment(\.dismiss) private var dismiss
+    @State private var backupCount = 0
+    @State private var backupBytes = 0
 
     var body: some View {
         NavigationStack {
@@ -89,8 +92,30 @@ struct CameraSettingsView: View {
                     Slider(value: $camera.tuning.sharpening, in: 0...1) {
                         Text("整体锐度 \(Int(camera.tuning.sharpening * 100))%")
                     }
+                    Slider(value: $camera.tuning.detailMixLevel, in: 0...1) {
+                        Text("细节回注 \(Int(camera.tuning.detailMixLevel * 100))%")
+                    }
                     Toggle("超长焦自动加强（5× 以上）", isOn: $camera.tuning.highZoomEdgeBoost)
-                    Text("出片顺序按你要求固定成：先按真实设备变焦倍数降噪压掉会被放大的彩噪 → 再用 0.8px 小半径把边缘锐出棱角 → 然后才跑 AI 超清 → 最后做小半径收尾锐化并把真实像素的高频分量混回去。\n拉「边缘锐化」最直观：曝光边缘、文字边缘、建筑轮廓会明显变硬，出现清晰的棱角；拉「降噪强度」则先把颗粒抹平，两者搭配才不会出现锐化把噪点描成硬边的情况。超长焦加强开着时，5× 以上会自动多叠一档降噪和边缘强度，不用每次手动调。")
+                    Text("四条滑条都是真实参数，不是摆设：降噪强度决定中值滤波与两轮亮度降噪的量；边缘锐化决定锐化强度与边缘掩膜的宽度——**只锐化真有轮廓的地方**，天空、墙面、虚化背景原样保留，所以能把棱角拉硬而不出现砂纸感；整体锐度是超分后的小半径收尾；细节回注是把真实像素的边缘高频混回超分结果的比例。\n出片顺序固定为：先降噪压掉会被 4× 放大的彩噪 → 再用边缘掩膜把轮廓锐出棱角 → 然后跑 AI 超清 → 最后小半径收尾并把真实边缘混回去。5× 以上会自动多叠一档降噪与连拍帧数（5 帧配准平均是最有效的压噪手段，慢一点但干净得多）。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Section("App 内照片副本") {
+                    Text(backupSummary)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if backupCount > 0 {
+                        Button(role: .destructive) {
+                            _ = PhotoBackupStore.clearCameraBackups()
+                            refreshBackupStats()
+                        } label: {
+                            Label("清空拍照兜底副本", systemImage: "trash")
+                        }
+                    }
+                    Text("正常情况下照片直接写进系统相册，沙盒里不留第二份；只有系统相册六条通道全失败时，才会在这里落一份原尺寸、原画质的兜底副本，让你还能点「导出备份」救回这张照片。清空只删这些兜底副本，图库里「再增强」导出的成片不受影响。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -182,6 +207,7 @@ struct CameraSettingsView: View {
             }
             .navigationTitle("拍摄参数")
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear { refreshBackupStats() }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") {
@@ -195,6 +221,25 @@ struct CameraSettingsView: View {
 
     private var shutterLabel: String {
         camera.tuning.shutterSeconds < 1 ? "1/\(max(1, Int(1 / camera.tuning.shutterSeconds)))s" : "\(camera.tuning.shutterSeconds)s"
+    }
+
+    private var backupSummary: String {
+        guard backupCount > 0 else {
+            return "当前没有兜底副本：照片直接写进系统相册，App 沙盒里不额外占空间。"
+        }
+        return "当前有 \(backupCount) 张兜底副本，占用 \(formattedBytes(backupBytes))。"
+    }
+
+    private func formattedBytes(_ bytes: Int) -> String {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        return formatter.string(fromByteCount: Int64(bytes))
+    }
+
+    private func refreshBackupStats() {
+        let stats = PhotoBackupStore.cameraBackupStats()
+        backupCount = stats.count
+        backupBytes = stats.bytes
     }
 }
 
