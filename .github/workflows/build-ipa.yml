@@ -34,8 +34,13 @@ jobs:
           xcodebuild -version
       - name: Generate project
         run: |
-          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
-          brew list xcbeautify >/dev/null 2>&1 || brew install xcbeautify
+          set -e
+          # Intel 运行器上 Homebrew 已不再提供 bottle，改走官方预编译包，避免从源码编译 XcodeGen。
+          curl -sSL -o /tmp/xcg.zip https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip
+          unzip -q -o /tmp/xcg.zip -d /tmp/xcg
+          XCG=$(find /tmp/xcg -type f -name xcodegen | head -1)
+          sudo install -m 755 "$XCG" /usr/local/bin/xcodegen
+          xcodegen --version
           xcodegen generate --spec project.yml
       - name: Compile and run tests
         run: |
@@ -121,8 +126,17 @@ jobs:
             sudo xcode-select -s "$(ls -d /Applications/Xcode*.app | sort -V | tail -1)/Contents/Developer"
           fi
           xcodebuild -version
-          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
-          brew list xcbeautify >/dev/null 2>&1 || brew install xcbeautify
+          curl -sSL -o /tmp/xcg.zip https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip
+          unzip -q -o /tmp/xcg.zip -d /tmp/xcg
+          XCG=$(find /tmp/xcg -type f -name xcodegen | head -1)
+          sudo install -m 755 "$XCG" /usr/local/bin/xcodegen
+          curl -sSL -o /tmp/xcb.zip https://github.com/thii/xcbeautify/releases/latest/download/xcbeautify.zip || true
+          if [ -s /tmp/xcb.zip ]; then
+            unzip -q -o /tmp/xcb.zip -d /tmp/xcb || true
+            XCB=$(find /tmp/xcb -type f -name xcbeautify | head -1)
+            [ -n "$XCB" ] && sudo install -m 755 "$XCB" /usr/local/bin/xcbeautify || true
+          fi
+          xcodegen --version
           xcodegen generate --spec project.yml
       - name: Run geometry, EXIF and inference tests for all twenty models
         run: |
@@ -134,7 +148,7 @@ jobs:
             -destination 'platform=iOS Simulator,name=iPhone 16 Pro Max,OS=latest' \
             -derivedDataPath "$RUNNER_TEMP/ModelTestDerivedData" \
             CODE_SIGNING_ALLOWED=NO \
-            ONLY_ACTIVE_ARCH=YES | xcbeautify
+            ONLY_ACTIVE_ARCH=YES | cat
       - name: Install signing certificate and profile
         env:
           BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
@@ -175,7 +189,7 @@ jobs:
             CODE_SIGN_STYLE=Manual \
             CODE_SIGN_IDENTITY='iPhone Distribution' \
             DEVELOPMENT_TEAM=VVAG93HGLX \
-            PROVISIONING_PROFILE_SPECIFIER=c2619af0-8701-4afa-b741-f09f8c8820fb | xcbeautify
+            PROVISIONING_PROFILE_SPECIFIER=c2619af0-8701-4afa-b741-f09f8c8820fb | cat
       - name: Export IPA
         run: |
           mkdir -p artifacts
