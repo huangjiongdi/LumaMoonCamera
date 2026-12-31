@@ -201,7 +201,7 @@ final class GalleryViewModel: ObservableObject {
                 var saveNote = ""
                 if !data.isEmpty {
                     do {
-                        let outcome = try await PhotoLibrarySaver.save(data: data)
+                        let outcome = await PhotoLibrarySaver.save(data: data)
                         if let warning = outcome.warning {
                             saveNote = "；\(warning)"
                         } else {
