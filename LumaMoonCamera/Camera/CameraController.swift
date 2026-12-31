@@ -19,6 +19,8 @@ final class CameraController: NSObject, ObservableObject {
     @Published var mode: CaptureMode = .photo
     @Published var standardResolution: OutputResolution = .mp24
     @Published var superResolution: OutputResolution = .mp200
+    /// 超级微距自己的输出档：12MP 起，最高 200MP，与主拍照互不干扰。
+    @Published var macroResolution: OutputResolution = .mp48
     @Published var selectedModel: SuperResolutionModelDefinition = .default
     @Published var flash: FlashSetting = .auto
     @Published var showGrid = true
@@ -35,7 +37,7 @@ final class CameraController: NSObject, ObservableObject {
     private var started = false
     private var sessionMode: CaptureMode = .photo
     private var selectedModels: [CaptureMode: SuperResolutionModelDefinition] = [:]
-    private var modeZooms: [CaptureMode: CGFloat] = [.photo: 1, .superPixel: 1, .moon: 5]
+    private var modeZooms: [CaptureMode: CGFloat] = [.photo: 1, .superPixel: 1, .moon: 5, .macro: 0.5]
     /// 设备坐标系里 1.0 对应 0.5× 还是 1×。constituentDevices 的顺序在不同机型上不一样，
     /// 所以先给默认值，session 跑起来后再用一次 1.0× 的实拍观察校准，避免 1× 实际用 0.5×。
     private var deviceUnit: CGFloat = 1
@@ -88,7 +90,11 @@ final class CameraController: NSObject, ObservableObject {
     }
 
     private var currentResolution: OutputResolution {
-        mode == .superPixel ? superResolution : standardResolution
+        switch mode {
+        case .superPixel: return superResolution
+        case .macro: return macroResolution
+        default: return standardResolution
+        }
     }
 
     override init() {
@@ -158,7 +164,7 @@ final class CameraController: NSObject, ObservableObject {
         selectedModel = selectedModels[newMode] ?? newMode.defaultModel
         CameraHaptics.modeChanged()
         resetZoomRequests()
-        let targetZoom = newMode == .moon ? 5 : (modeZooms[newMode] ?? 1)
+        let targetZoom = newMode == .moon ? 5 : (newMode == .macro ? 0.5 : (modeZooms[newMode] ?? 1))
         sessionQueue.async {
             // Keep the same virtual camera input. Rebuilding it for every mode used to race
             // pending zoom writes and could freeze or terminate a high-zoom session.
@@ -184,6 +190,10 @@ final class CameraController: NSObject, ObservableObject {
         case .superPixel:
             return CameraZoomMapping.nearestNativeZoom(
                 to: min(CameraZoomMapping.maximumDisplayZoom, max(0.5, value)))
+        case .macro:
+            // 超级微距整个 0.5×–60× 都在超广角这一颗镜头内部完成，不做区间跳变。
+            return min(CameraZoomMapping.macroMaximumDisplayZoom,
+                       max(ZoomLens.ultraWide.displayBase, value))
         case .photo:
             return min(CameraZoomMapping.maximumDisplayZoom, max(0.5, value))
         }
@@ -561,7 +571,12 @@ final class CameraController: NSObject, ObservableObject {
         let requested = clampDisplayZoom(requestedDisplayZoom)
         lastRequestedDisplay = requested
         guard physicalDevices.isEmpty == false else { return }
-        let lensForRequest = sessionMode == .moon ? ZoomLens.tele : ZoomLens.lens(forDisplay: requested)
+        let lensForRequest: ZoomLens
+        switch sessionMode {
+        case .moon: lensForRequest = .tele
+        case .macro: lensForRequest = .ultraWide
+        default: lensForRequest = ZoomLens.lens(forDisplay: requested)
+        }
         // 用设备级上限，不用 activeFormat 的上限：48MP 格式的 videoMaxZoomFactor 只有 1× 左右。
         let maximumNative = max(1, physicalDevices[lensForRequest]?.maxAvailableVideoZoomFactor ?? 32)
         let plan = CameraZoomMapping.plan(
@@ -827,7 +842,12 @@ final class CameraController: NSObject, ObservableObject {
     /// 判定跟真实锁定的物理镜头走，不再靠虚拟设备的 activePrimaryConstituent 猜。
     private func samplingText(display: CGFloat) -> String {
         guard #available(iOS 16.0, *) else { return "采样 12MP" }
-        let lens = sessionMode == .moon ? ZoomLens.tele : ZoomLens.lens(forDisplay: display)
+        let lens: ZoomLens
+        switch sessionMode {
+        case .moon: lens = .tele
+        case .macro: lens = .ultraWide
+        default: lens = ZoomLens.lens(forDisplay: display)
+        }
         switch lens {
         case .ultraWide:
             return "采样 12MP · 原生超广角"
