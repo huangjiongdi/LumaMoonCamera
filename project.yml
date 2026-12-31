@@ -41,6 +41,10 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.apple6651.lynx3542.tests
+        # 必须显式给产物名：新版 XcodeGen 不再为 unit-test bundle 自动推断 PRODUCT_NAME，
+        # 缺它就是空的，链接出来会变成 PlugIns/.xctest 并撞 Multiple commands produce。
+        PRODUCT_NAME: LumaMoonCameraTests
+        PRODUCT_MODULE_NAME: LumaMoonCameraTests
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/LumaMoonCamera.app/LumaMoonCamera"
         BUNDLE_LOADER: "$(TEST_HOST)"
         SWIFT_VERSION: "5.0"
