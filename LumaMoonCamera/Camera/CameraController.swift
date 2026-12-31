@@ -314,6 +314,28 @@ final class CameraController: NSObject, ObservableObject {
         if !rememberSettings { CameraSettingsStore.clear() }
     }
 
+    /// 重试存相册：相册写入那条链失败时，用已经落盘的母版再走一遍完整回退。
+    /// 用户只要点了这个按钮，就再试五级链路，不会因为上一次 3301 而永远卡住。
+    func retrySaveToLibrary() {
+        guard let url = lastBackupURL else {
+            statusMessage = "没有可重试的母版文件，请重新拍一张"
+            return
+        }
+        statusMessage = "正在重试写入系统相册…"
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let outcome = await PhotoLibrarySaver.save(fileURL: url)
+            await MainActor.run {
+                guard let self else { return }
+                if let warning = outcome.warning {
+                    self.statusMessage = warning
+                } else {
+                    self.statusMessage = "已存入系统相册"
+                    CameraHaptics.saved()
+                }
+            }
+        }
+    }
+
     /// 恢复默认设置：清掉记忆、参数回到出厂值，界面立刻可见。
     func resetToDefaults() {
         CameraSettingsStore.clear()
@@ -1123,7 +1145,8 @@ final class CameraController: NSObject, ObservableObject {
                         }
                     }
                 }
-                let save = try await PhotoLibrarySaver.save(data: result.data)
+                // 强制保存：这个方法内部已经做了五级回退，不会再抛错把照片弄丢。
+                let save = await PhotoLibrarySaver.save(data: result.data)
                 await MainActor.run {
                     self.lastThumbnail = result.thumbnail
                     self.lastBackupURL = save.backupURL
