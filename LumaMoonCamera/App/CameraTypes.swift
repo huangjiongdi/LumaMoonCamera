@@ -288,6 +288,10 @@ struct CaptureTuning: Equatable, Codable {
     /// 只有在这里手动打开，拍照／超级像素／超级微距才会连拍 5 帧做配准平均；
     /// 超级月亮不受此开关影响，恒为三帧——那不是降噪手段，是圆形光源对齐算法需要多帧。
     var multiFrameFusionEnabled = false
+    /// 超长焦平滑（30× 以上）：默认开启。30× 再往上，真实像素本来就少，设备数字变焦会把
+    /// 传感器噪点放大成一粒粒"芝麻"，4× 超分再一描边就是满屏颗粒。打开后这一段改成
+    /// 「先把颗粒整体抹平 → 再超清」，并压低这一档的锐化，宁可少一点硬边也不要砂纸感。
+    var ultraTeleSmoothEnabled = true
     /// App 内相册保留成片：默认开启。存的是**成片本身**（和写进系统相册的是同一份字节，
     /// 不是另存的相机原图），只为让「点缩略图 → 相册」能立刻看到刚拍的那张。
     /// 关掉后图库只会显示系统相册写入失败时的兜底副本。
@@ -317,6 +321,7 @@ struct CaptureTuning: Equatable, Codable {
          sharpDenoiseEnabled: Bool = true,
          highZoomEISEnabled: Bool = true,
          multiFrameFusionEnabled: Bool = false,
+         ultraTeleSmoothEnabled: Bool = true,
          keepAlbumCopyEnabled: Bool = true,
          realtimeSuperResEnabled: Bool = true,
          detailMixLevel: Double = 0.55) {
@@ -338,6 +343,7 @@ struct CaptureTuning: Equatable, Codable {
         self.sharpDenoiseEnabled = sharpDenoiseEnabled
         self.highZoomEISEnabled = highZoomEISEnabled
         self.multiFrameFusionEnabled = multiFrameFusionEnabled
+        self.ultraTeleSmoothEnabled = ultraTeleSmoothEnabled
         self.keepAlbumCopyEnabled = keepAlbumCopyEnabled
         self.realtimeSuperResEnabled = realtimeSuperResEnabled
         self.detailMixLevel = detailMixLevel
@@ -351,7 +357,7 @@ extension CaptureTuning {
         case sharpening, noiseReduction, jpegInsteadOfHEIF
         case detailLevel, effortLevel, edgeSharpenLevel, highZoomEdgeBoost
         case sharpDenoiseEnabled, highZoomEISEnabled, multiFrameFusionEnabled
-        case keepAlbumCopyEnabled
+        case ultraTeleSmoothEnabled, keepAlbumCopyEnabled
         case realtimeSuperResEnabled
         case detailMixLevel
     }
@@ -389,6 +395,7 @@ extension CaptureTuning {
         sharpDenoiseEnabled = flag(.sharpDenoiseEnabled, base.sharpDenoiseEnabled)
         highZoomEISEnabled = flag(.highZoomEISEnabled, base.highZoomEISEnabled)
         multiFrameFusionEnabled = flag(.multiFrameFusionEnabled, base.multiFrameFusionEnabled)
+        ultraTeleSmoothEnabled = flag(.ultraTeleSmoothEnabled, base.ultraTeleSmoothEnabled)
         keepAlbumCopyEnabled = flag(.keepAlbumCopyEnabled, base.keepAlbumCopyEnabled)
         realtimeSuperResEnabled = flag(.realtimeSuperResEnabled, base.realtimeSuperResEnabled)
         detailMixLevel = number(.detailMixLevel, base.detailMixLevel)
@@ -414,6 +421,7 @@ extension CaptureTuning {
         try container.encode(sharpDenoiseEnabled, forKey: .sharpDenoiseEnabled)
         try container.encode(highZoomEISEnabled, forKey: .highZoomEISEnabled)
         try container.encode(multiFrameFusionEnabled, forKey: .multiFrameFusionEnabled)
+        try container.encode(ultraTeleSmoothEnabled, forKey: .ultraTeleSmoothEnabled)
         try container.encode(keepAlbumCopyEnabled, forKey: .keepAlbumCopyEnabled)
         try container.encode(realtimeSuperResEnabled, forKey: .realtimeSuperResEnabled)
         try container.encode(detailMixLevel, forKey: .detailMixLevel)
