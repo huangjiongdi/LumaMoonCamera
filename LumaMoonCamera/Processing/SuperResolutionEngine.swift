@@ -196,6 +196,49 @@ final class SuperResolutionEngine {
         cachedModels.removeAll()
     }
 
+    /// 实时预览的整帧分块增强：把整幅画面按 128px 块切过去，每块单独推理，
+    /// 再按 2× 画布逐块贴回。返回的是"整帧"结果，调用方不需要再缩放。
+    func enhancedPreview(_ image: CGImage, model definition: SuperResolutionModelDefinition) throws -> CGImage {
+        let scale = 2
+        let width = image.width * scale
+        let height = image.height * scale
+        guard let canvas = CGContext(data: nil, width: width, height: height,
+                                     bitsPerComponent: 8, bytesPerRow: 0,
+                                     space: colorSpace,
+                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            throw ProcessingError.insufficientMemory
+        }
+        canvas.interpolationQuality = .high
+        canvas.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let tile = tileSize
+        let step = max(32, tile - 32)
+        var y = 0
+        var failures = 0
+        while y < image.height {
+            var x = 0
+            while x < image.width {
+                let w = min(tile, image.width - x)
+                let h = min(tile, image.height - y)
+                let rect = CGRect(x: x, y: y, width: w, height: h)
+                if let crop = image.cropping(to: rect),
+                   let enhanced = try? quickEnhance(crop, model: definition, grid: 1) {
+                    canvas.draw(enhanced, in: CGRect(x: x * scale, y: y * scale,
+                                                     width: w * scale, height: h * scale))
+                } else {
+                    failures += 1
+                }
+                x += step
+            }
+            y += step
+        }
+        guard failures * 3 < max(1, (image.width / step + 1) * (image.height / step + 1)) else {
+            // 大部分块都失败说明模型确实不接受这个输入，交给调用方走回退路径。
+            throw ProcessingError.tileFailed
+        }
+        guard let output = canvas.makeImage() else { throw ProcessingError.tileFailed }
+        return output
+    }
+
     /// 实时预览用的低延迟单帧增强：取中心 3×3 个 128px 块做一次真实推理。
     /// 成功返回模型输出；模型不接受该输入尺寸或推理失败时抛错，由调用方回退到 Core Image 路径。
     func quickEnhance(_ image: CGImage, model definition: SuperResolutionModelDefinition, grid: Int = 3) throws -> CGImage {

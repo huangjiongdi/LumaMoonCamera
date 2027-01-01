@@ -7,6 +7,8 @@ final class PreviewUIView: UIView {
     /// 缓存上一次写入的旋转角与缩放：只要值没变就绝不重复写 AVFoundation。
     var appliedRotation: CGFloat = .nan
     var appliedPreviewScale: CGFloat = 1
+    private var appliedMotion: CGPoint = .zero
+    private var appliedRoll: CGFloat = 0
 
     /// 实时 AI 超清望远的贴图，叠在取景框中央。
     private let enhanceLayer = CALayer()
@@ -35,15 +37,31 @@ final class PreviewUIView: UIView {
     }
 
     /// 由 CameraController 直接调用，不经过 SwiftUI。
-    func applyZoomScale(_ scale: CGFloat) {
+    /// - Parameters:
+    ///   - scale: 数字变焦放大倍数。
+    ///   - motion: 极致防抖的反向偏移（归一化到取景框宽高）。
+    ///   - roll: 反向微旋角（弧度）。
+    func applyZoomScale(_ scale: CGFloat, motion: CGPoint = .zero, roll: CGFloat = 0) {
         let clamped = max(1, min(2, scale))
-        guard abs(clamped - appliedPreviewScale) > 0.005 else { return }
+        let moved = abs(clamped - appliedPreviewScale) > 0.005
+            || abs(motion.x - appliedMotion.x) > 0.0005
+            || abs(motion.y - appliedMotion.y) > 0.0005
+            || abs(roll - appliedRoll) > 0.0004
+        guard moved else { return }
         appliedPreviewScale = clamped
+        appliedMotion = motion
+        appliedRoll = roll
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        previewLayer.setAffineTransform(clamped > 1.0001
-            ? CGAffineTransform(scaleX: clamped, y: clamped)
-            : .identity)
+        // 先缩放，再微旋，最后按传感器算出来的量反向平移：画面被"扶正"。
+        var transform = CGAffineTransform(scaleX: clamped, y: clamped)
+        if abs(roll) > 0.0002 { transform = transform.rotated(by: roll) }
+        if abs(motion.x) > 0.0005 || abs(motion.y) > 0.0005 {
+            transform = transform.translatedBy(x: motion.x * bounds.width,
+                                               y: motion.y * bounds.height)
+        }
+        previewLayer.setAffineTransform(transform)
+        enhanceLayer.setAffineTransform(transform)
         CATransaction.commit()
     }
 

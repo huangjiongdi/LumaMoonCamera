@@ -25,13 +25,11 @@ final class RealtimeZoomEnhancer {
     /// 回调在主线程：OnImage 为最终贴图，note 是给角标的说明。
     var onResult: ((UIImage?, String, Double) -> Void)?
 
+    /// 用户在设置里挑的实时超清模型（10 款快速权重之一）。空串表示默认最轻的那只。
+    var selectedModelID: String = ""
+
     var realtimeModel: SuperResolutionModelDefinition? {
-        for id in Self.preferredModels {
-            if let model = SuperResolutionModelDefinition.allBase.first(where: { $0.baseID == id }) {
-                return model
-            }
-        }
-        return SuperResolutionModelDefinition.allBase.first
+        SuperResolutionModelDefinition.realtimeModel(id: selectedModelID)
     }
 
     func reset() {
@@ -83,10 +81,21 @@ final class RealtimeZoomEnhancer {
                 ])
             }
             guard let base = self.context.createCGImage(working, from: working.extent) else { return }
-            let improved = Self.fastEnhance(base, context: self.context) ?? base
-            let image = UIImage(cgImage: improved)
-            DispatchQueue.main.async {
-                self.onResult?(image, "实时超清 · 全屏", fps)
+            // 首选：把整帧切成 128px 块逐块过一遍真实模型（选中的 10 款之一），
+            // 再按 2× 画布贴回去——覆盖的是整个取景框，不是中间小窗。
+            // 模型不接受输入或推理失败时才退回 Core Image 快速路径。
+            if let model = self.realtimeModel,
+               let enhanced = try? self.engine.enhancedPreview(base, model: model) {
+                let image = UIImage(cgImage: enhanced)
+                DispatchQueue.main.async {
+                    self.onResult?(image, "实时超清 · 全屏 · \(model.displayName)", fps)
+                }
+            } else {
+                let improved = Self.fastEnhance(base, context: self.context) ?? base
+                let image = UIImage(cgImage: improved)
+                DispatchQueue.main.async {
+                    self.onResult?(image, "实时增强 · 全屏（模型未就绪）", fps)
+                }
             }
         }
     }

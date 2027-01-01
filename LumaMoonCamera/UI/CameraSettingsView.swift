@@ -119,7 +119,7 @@ struct CameraSettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                Section("变焦") {
+                Section("变焦与镜头") {
                     Toggle("非线性变焦 · 开＝镜头丝滑交接", isOn: Binding(
                         get: { camera.tuning.nonlinearZoomEnabled },
                         set: { camera.setNonlinearZoom($0) }
@@ -132,7 +132,7 @@ struct CameraSettingsView: View {
                         get: { camera.tuning.adaptiveLensEnabled },
                         set: { camera.setAdaptiveLens($0) }
                     ))
-                    Text("关闭（默认）：镜头只由倍率决定，不看距离和光线。打开：同样重启并接入虚拟多摄像，但镜头交给系统自己挑——离得近落超广角（贴脸也能合焦），暗光落主摄，远处落长焦，你只管拧倍率。可以和非线性变焦同时开：两个都开等于又平滑又自动；只开自适应、不开非线性，仍是虚拟多摄但倍率曲线按分段走；两个都关就回到分段锁单镜头。")
+                    Text("关闭（默认）：镜头只由倍率决定，不看距离。打开后按真实对焦距离分三档：贴得很近时 0.5–300× 全用超广角（长焦这个距离合不上焦）；常规距离 0.5–0.9× 超广角、1–300× 主摄；距离很远时 0.5–0.9× 长焦、1–4.9× 主摄、5–300× 长焦。可以和上面的非线性变焦一起开：两个都开就是又按距离挑镜头、交接又丝滑；只开自适应不开非线性，换镜头是直接切。切换开关会重新加载相机会话（约一秒，画面黑一下），不需要退出 App。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -186,17 +186,29 @@ struct CameraSettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                Section("极致防抖（计算式）") {
-                    Toggle("极致防抖 · 30× 以上靠计算抵消抖动", isOn: $camera.tuning.extremeStabilizationEnabled)
-                    Text("打开后，30× 以上按下快门会连拍 3 帧，按画面特征做亚像素配准再合成一帧：手持的抖动被平均掉，等效抖动幅度压掉一半以上，成片更稳更实。代价是这一档多花 1–2 秒。关掉就是单帧快出，行为和以前一致。")
+                Section("极致防抖（传感器反向抵消）") {
+                    Toggle("极致防抖 · 20× 以上抵消手持摇动",
+                           isOn: Binding(get: { camera.tuning.extremeStabilizationEnabled },
+                                         set: { camera.setExtremeStabilization($0) }))
+                    Text("打开后，20× 以上会以每秒 60 次读取手机姿态传感器，实时算出这一瞬间手持摇动了多少，再给一个等量相反的平移和微旋把它抵消：取景框里先反向对齐再显示，成片再按快门瞬间的残余量补一次，所以看到的就是稳的。画面允许慢一点（处理上限 2 秒），换的是极致稳定。关掉就完全不读传感器、单帧快出。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
                 Section("实时 AI 超清望远") {
-                    Toggle("30× 以上显示实时超清胶囊", isOn: $camera.tuning.realtimeSuperResEnabled)
-                    Text("放大到 30× 以上时取景框正上方常驻「AI 超清望远」胶囊，点一下就能开关。开启后整幅取景框（不是中间小窗）都走实时超清，画面大小和不开时完全一致，目标 30 帧，算力跟不上时自动丢帧而不是缩小画面。")
+                    Toggle("10× 以上显示实时超清胶囊", isOn: $camera.tuning.realtimeSuperResEnabled)
+                    Text("放大到 10× 以上就出现取景框正上方的「AI 超清望远」胶囊，点一下开关。开启后整幅取景框（不是中间小窗）逐块过一遍所选模型，画面大小和不开时完全一致；算力跟不上会自动丢帧，角标会实时显示帧率。")
+                    NavigationLink {
+                        RealtimeModelList(selection: $camera.tuning.realtimeSuperResModelID)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("实时超清模型")
+                            Text(SuperResolutionModelDefinition.realtimeModel(id: camera.tuning.realtimeSuperResModelID)?.displayName ?? "默认")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -347,6 +359,45 @@ struct ModelPickerList: View {
         }
         .listStyle(.plain)
         .navigationTitle("\(mode.title) 模型")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+
+/// 实时超清可选的 10 款快速模型。名字全部来自真实权重目录，没有占位项。
+struct RealtimeModelList: View {
+    @Binding var selection: String
+
+    var body: some View {
+        List {
+            ForEach(SuperResolutionModelDefinition.realtimeModels) { model in
+                Button {
+                    selection = model.id
+                } label: {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(model.displayName)
+                                .font(.subheadline.weight(.semibold))
+                            Text(model.summary)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text("速度 \(model.speedRank)/5 · 细节 \(model.detailRank)/5 · \(model.family)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if SuperResolutionModelDefinition.realtimeModel(id: selection)?.id == model.id {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(.yellow)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .listStyle(.plain)
+        .navigationTitle("实时超清模型")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

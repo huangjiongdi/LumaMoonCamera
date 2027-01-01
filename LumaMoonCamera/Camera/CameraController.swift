@@ -75,8 +75,8 @@ final class CameraController: NSObject, ObservableObject {
     /// 供视频队列读取，故意不是 @Published：后台线程每帧都读它。
     private var realtimeActiveFlag = false
     /// 30× 门槛：低于它不接实时超清，省电也省热。
-    static let realtimeSuperResZoomThreshold: CGFloat = 30
-    static let extremeStabilizationZoomThreshold: CGFloat = 30
+    static let realtimeSuperResZoomThreshold: CGFloat = 10
+    static let extremeStabilizationZoomThreshold: CGFloat = 20
     @Published private(set) var realtimeSuperResActive = false
     @Published private(set) var realtimeSuperResNote = ""
 
@@ -403,16 +403,20 @@ final class CameraController: NSObject, ObservableObject {
         // 快门那一刻就把方向定下来：横拍给 0/180，竖拍给 90，倒拿给 270。
         // 后面既写进输出连接，也交给后处理做"画幅跟方向一致"的兜底。
         options.captureAngle = Int(currentCaptureAngle())
+        // 极致防抖：把快门这一瞬间的残余抖动交给后处理再反向校一次，
+        // 预览里看到的稳定和成片保持一致。
+        if motionStabilizer.isRunning {
+            let sample = motionStabilizer.snapshot()
+            options.motionCorrection = sample.offset
+            options.motionRoll = sample.roll
+        }
         // 默认单帧：拍照／超级像素／超级微距一律只拍一张，拍完立刻走
         // 「去噪 → 边缘锐化 → AI 超清 → 收尾锐化 → 边缘细节回注」，与 v2.2 行为一致。
         // 只有设置里手动打开「多帧合成（5 帧）」才会连拍 5 帧做配准平均；
         // 超级月亮不受此开关影响，恒为三帧——那不是降噪手段，是月亮对齐算法需要多帧。
-        // 极致防抖：只在 30× 以上、且用户明确打开时连拍 3 帧做配准合成——
-        // 长焦这一段抖动被三帧对齐平均掉，等效抖动幅度砍半以上；其余档位仍单帧快出。
-        let extremeStab = tuning.extremeStabilizationEnabled
-            && mode != .moon
-            && displayZoom >= Self.extremeStabilizationZoomThreshold
-        let count = mode == .moon ? 3 : (extremeStab ? 3 : (tuning.multiFrameFusionEnabled ? 5 : 1))
+        // 极致防抖不再靠连拍：它走传感器实时反向抵消（预览与成片各校一次），
+        // 所以这里仍是单帧快出，不额外增加拍摄延迟。
+        let count = mode == .moon ? 3 : (tuning.multiFrameFusionEnabled ? 5 : 1)
         captureTask?.cancel()
         captureTask = Task { [weak self] in
             guard let self else { return }
@@ -718,7 +722,50 @@ final class CameraController: NSObject, ObservableObject {
     private func applyPreviewScale(_ scale: CGFloat) {
         currentPreviewScale = scale
         // 只改 CALayer 的仿射变换，走 CATransaction 关动画，完全绕开 SwiftUI 状态。
-        previewView?.applyZoomScale(scale)
+        pushPreviewTransform()
+    }
+
+    // MARK: - 极致防抖（传感器反向抵消）
+
+    private let motionStabilizer = MotionStabilizer()
+    private var motionTimer: Timer?
+
+    /// 20× 以上、设置里打开时才跑传感器；其余档位直接关掉，省电也省热。
+    func refreshMotionStabilization() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.refreshMotionStabilization() }
+            return
+        }
+        let wanted = tuning.extremeStabilizationEnabled
+            && mode != .moon
+            && displayZoom >= Self.extremeStabilizationZoomThreshold
+        if wanted, !motionStabilizer.isRunning {
+            motionStabilizer.start()
+            let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+                self?.pushPreviewTransform()
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            motionTimer = timer
+        } else if !wanted, motionStabilizer.isRunning {
+            motionStabilizer.stop()
+            motionTimer?.invalidate()
+            motionTimer = nil
+        }
+        pushPreviewTransform()
+    }
+
+    /// 把"变焦放大 × 传感器反向抵消"合成一次写进预览层。
+    private func pushPreviewTransform() {
+        guard Thread.isMainThread else { return }
+        let stabilising = motionStabilizer.isRunning
+        let sample = stabilising ? motionStabilizer.snapshot() : MotionStabilizer.Sample()
+        // 放大越多，同样的角度在画面上偏得越远，抵消量跟着放大，但不超过 1.6 倍。
+        let gain = stabilising ? min(1.6, max(0.2, displayZoom / 20)) : 0
+        previewView?.applyZoomScale(
+            currentPreviewScale,
+            motion: CGPoint(x: sample.offset.x * gain, y: sample.offset.y * gain),
+            roll: sample.roll * gain
+        )
     }
 
     // MARK: - 实时 AI 超清望远
@@ -740,6 +787,7 @@ final class CameraController: NSObject, ObservableObject {
         }
         realtimeSuperResActive = wants
         realtimeActiveFlag = wants
+        realtimeEnhancer.selectedModelID = tuning.realtimeSuperResModelID
         if wants {
             configureRealtimeCallbacks()
             realtimeSuperResNote = "正在接入实时超清…"
@@ -814,8 +862,14 @@ final class CameraController: NSObject, ObservableObject {
         case .moon: lensForRequest = .tele
         case .macro: lensForRequest = .ultraWide
         default:
-            // 镜头按倍率固定映射，不做自适应挑选：0.5–0.9 超广角、1–4.9 主摄、5 以上长焦。
-            lensForRequest = ZoomLens.lens(forDisplay: requested)
+            // 自适应镜头：按真实对焦位置分远近三档决定用哪颗物理镜头；
+            // 关掉就回到固定分段：0.5–0.9 超广角、1–4.9 主摄、5 以上长焦。
+            if tuning.adaptiveLensEnabled {
+                lensForRequest = adaptiveLens(forDisplay: requested,
+                                              focus: videoDeviceInput?.device.lensPosition ?? 0)
+            } else {
+                lensForRequest = ZoomLens.lens(forDisplay: requested)
+            }
         }
         // 用设备级上限，不用 activeFormat 的上限：48MP 格式的 videoMaxZoomFactor 只有 1× 左右。
         let maximumNative = max(1, physicalDevices[lensForRequest]?.maxAvailableVideoZoomFactor ?? 32)
@@ -855,6 +909,7 @@ final class CameraController: NSObject, ObservableObject {
             if self.samplingLabel != sampling { self.samplingLabel = sampling }
             if self.samplingIsHighRes != highResStop { self.samplingIsHighRes = highResStop }
             self.updateRealtimeSuperResIfNeeded()
+            self.refreshMotionStabilization()
         }
     }
 
@@ -869,6 +924,17 @@ final class CameraController: NSObject, ObservableObject {
     }
 
     /// 切换非线性变焦：一定会重启会话并重新加载相机设备（虚拟多摄 ↔ 物理三镜头）。
+    /// 设置页开关：极致防抖是"即时生效"的，不需要重启会话——它只是开始/停止读传感器。
+    func setExtremeStabilization(_ enabled: Bool) {
+        guard tuning.extremeStabilizationEnabled != enabled else { return }
+        tuning.extremeStabilizationEnabled = enabled
+        persistSettings()
+        refreshMotionStabilization()
+        statusMessage = enabled
+            ? "极致防抖已开启：20× 以上按传感器反向抵消手持摇动"
+            : "极致防抖已关闭：回到纯设备防抖"
+    }
+
     func setNonlinearZoom(_ enabled: Bool) {
         guard tuning.nonlinearZoomEnabled != enabled else { return }
         tuning.nonlinearZoomEnabled = enabled
@@ -953,6 +1019,7 @@ final class CameraController: NSObject, ObservableObject {
             if self.samplingLabel != sampling { self.samplingLabel = sampling }
             if self.samplingIsHighRes { self.samplingIsHighRes = false }
             self.updateRealtimeSuperResIfNeeded()
+            self.refreshMotionStabilization()
         }
     }
 
@@ -969,6 +1036,21 @@ final class CameraController: NSObject, ObservableObject {
             if let device = discovery.devices.first { map[lens] = device }
         }
         return map
+    }
+
+    /// 自适应镜头：按对焦位置分三档，近/常规/远各用一套镜头归属。
+    ///
+    /// - 近（`lensPosition > 0.72`，贴着拍）：0.5–300× 全部走超广角——长焦在这个距离
+    ///   根本合不上焦，宁可整段用超广角的数字变焦。
+    /// - 常规（`0.30…0.72`）：0.5–0.9× 超广角，1–300× 主摄。
+    /// - 远（`lensPosition < 0.30`）：0.5–0.9× 长焦、1–4.9× 主摄、5–300× 长焦。
+    /// 每一档都只在"该镜头存在"时才生效，缺镜头就退回固定分段，不假装有。
+    private func adaptiveLens(forDisplay display: CGFloat, focus: Float) -> ZoomLens {
+        CameraZoomMapping.adaptiveLens(display: display,
+                                       focus: focus,
+                                       hasUltraWide: physicalDevices[.ultraWide] != nil,
+                                       hasWide: physicalDevices[.wide] != nil,
+                                       hasTele: physicalDevices[.tele] != nil)
     }
 
     /// 换到另一颗物理镜头。只有跨倍率区间才会真正换 input，区间内部只改那颗镜头的设备变焦。

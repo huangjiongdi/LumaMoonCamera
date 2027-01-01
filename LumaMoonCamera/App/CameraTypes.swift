@@ -598,7 +598,33 @@ enum CameraZoomMapping {
     /// 镜头方案：任一平滑开关打开就需要虚拟多摄像（整机重挂设备），
     /// 两个都关就只连物理镜头、按倍率分段锁定。
     static func usesVirtualCamera(nonlinear: Bool, adaptive: Bool) -> Bool {
-        nonlinear || adaptive
+        // 只有"非线性变焦"需要虚拟多摄来获得连续的镜头过渡。
+        // "自适应镜头"要按对焦距离强制指定某一颗物理镜头，虚拟相机做不到这件事，
+        // 所以它单独打开时仍然挂物理镜头，由 adaptiveLens(forDisplay:focus:) 决定用哪颗。
+        nonlinear
+    }
+
+    /// 自适应镜头：按对焦位置分三档决定镜头归属（纯函数，便于核验）。
+    ///
+    /// - 近（`focus > 0.72`，贴脸拍）：0.5–300× 全部走超广角，长焦在这个距离合不上焦。
+    /// - 常规（0.30…0.72）：0.5–0.9× 超广角，1–300× 主摄。
+    /// - 远（`focus < 0.30`）：0.5–0.9× 长焦、1–4.9× 主摄、5–300× 长焦。
+    ///
+    /// 缺镜头时不假装有：逐条回退到固定分段。
+    static func adaptiveLens(display: CGFloat,
+                             focus: Float,
+                             hasUltraWide: Bool,
+                             hasWide: Bool,
+                             hasTele: Bool) -> ZoomLens {
+        if focus > 0.72, hasUltraWide { return .ultraWide }
+        if focus < 0.30 {
+            if display < 1, hasTele { return .tele }
+            if display < telephotoDisplayZoom, hasWide { return .wide }
+            if hasTele { return .tele }
+        }
+        if display < 1, hasUltraWide { return .ultraWide }
+        if hasWide { return .wide }
+        return ZoomLens.lens(forDisplay: display)
     }
 
     static let maximumDisplayZoom: CGFloat = 300
@@ -682,6 +708,10 @@ struct ProcessingOptions {
     /// 0 / 180 表示横拍；后处理用它兜底确认"画幅和持机方向一致"，
     /// 免得系统连接没吃下角度时又存成竖图。
     var captureAngle: Int = 90
+    /// 极致防抖：快门瞬间的残余抖动（归一化到画面宽高），后处理按它反向平移对齐。
+    var motionCorrection: CGPoint = .zero
+    /// 配套的反向微旋角（弧度）。
+    var motionRoll: Double = 0
 }
 
 enum GalleryEnhancement: String, CaseIterable, Identifiable {

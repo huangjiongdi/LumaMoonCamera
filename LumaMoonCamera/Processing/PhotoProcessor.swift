@@ -82,6 +82,15 @@ actor PhotoProcessor {
             source = rotated
             orientationNote = "画幅已按持机方向补正为\(wantsPortrait ? "竖幅" : "横幅")"
         }
+        // 极致防抖收尾：预览里已经按传感器读数反向抵消过，成片再补同一份量，
+        // 让"取景框里看到的稳定"和"存下来的那张"完全一致。轻微放大 6% 是为了不留黑边。
+        if abs(options.motionCorrection.x) > 0.0008 || abs(options.motionCorrection.y) > 0.0008
+            || abs(options.motionRoll) > 0.0006 {
+            source = Self.applyMotionCorrection(source,
+                                                offset: options.motionCorrection,
+                                                roll: options.motionRoll,
+                                                captureAngle: options.captureAngle)
+        }
         var cropNote: String?
         if options.extraDigitalCrop > 1.001 {
             // Cropping 12 MP by 60x leaves ~0.3 MP, so every output pixel would be invented and the
@@ -598,6 +607,33 @@ actor PhotoProcessor {
             kCIInputMaskImageKey: mask
         ])
         guard let output = context.createCGImage(blended.cropped(to: extent), from: extent) else { return image }
+        return output
+    }
+
+    /// 反向抵消手持抖动：整体放大 6% 后按慌乱量平移/微旋，再裁回原画幅。
+    static func applyMotionCorrection(_ image: CGImage, offset: CGPoint,
+                                      roll: Double, captureAngle: Int) -> CGImage {
+        let width = CGFloat(image.width)
+        let height = CGFloat(image.height)
+        var ci = CIImage(cgImage: image)
+        // 竖拍时传感器坐标被转过 90°，抖动的横纵方向要跟着换轴。
+        let quarter = (captureAngle % 360) == 90 || (captureAngle % 360) == 270
+        let dx = (quarter ? offset.y : offset.x) * width
+        let dy = (quarter ? offset.x : offset.y) * height
+        let scale: CGFloat = 1.06
+        // 变换顺序：以画面中心为轴 → 放大 6% → 微旋 → 平移到"抵消后的位置"。
+        var transform = CGAffineTransform(translationX: width / 2 + dx * 0.35,
+                                          y: height / 2 + dy * 0.35)
+        transform = transform.rotated(by: CGFloat(roll))
+        transform = transform.scaledBy(x: scale, y: scale)
+        transform = transform.translatedBy(x: -width / 2, y: -height / 2)
+        ci = ci.transformed(by: transform)
+        let crop = CGRect(x: (ci.extent.width - width) / 2,
+                          y: (ci.extent.height - height) / 2,
+                          width: width, height: height)
+        ci = ci.cropped(to: crop)
+        guard let output = CIContext(options: [.cacheIntermediates: false])
+            .createCGImage(ci, from: crop) else { return image }
         return output
     }
 

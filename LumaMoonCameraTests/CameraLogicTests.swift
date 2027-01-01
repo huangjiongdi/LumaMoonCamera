@@ -1081,3 +1081,45 @@ final class AdaptiveLensTests: XCTestCase {
         XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: true))
     }
 }
+
+/// v9.0：非线性变焦 / 自适应镜头两个开关，以及自适应镜头的远近矩阵。
+final class ZoomRoutingTests: XCTestCase {
+    func testVirtualCameraOnlyForNonlinearZoom() {
+        XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: false))
+        XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: true))
+        XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: false, adaptive: true),
+                       "自适应要按距离强制指定物理镜头，不能用虚拟多摄")
+        XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: false, adaptive: false))
+    }
+
+    private func lens(_ display: CGFloat, focus: Float) -> ZoomLens {
+        CameraZoomMapping.adaptiveLens(display: display, focus: focus,
+                                       hasUltraWide: true, hasWide: true, hasTele: true)
+    }
+
+    func testNearSubjectUsesUltraWideAtEveryZoom() {
+        for display in [0.5, 1, 2.5, 30, 300] as [CGFloat] {
+            XCTAssertEqual(lens(display, focus: 0.9), .ultraWide, "\(display)× 贴脸拍必须走超广角")
+        }
+    }
+
+    func testNormalDistanceSplitsAtOneX() {
+        XCTAssertEqual(lens(0.5, focus: 0.5), .ultraWide)
+        XCTAssertEqual(lens(0.9, focus: 0.5), .ultraWide)
+        XCTAssertEqual(lens(1.0, focus: 0.5), .wide)
+        XCTAssertEqual(lens(4.9, focus: 0.5), .wide)
+        XCTAssertEqual(lens(300, focus: 0.5), .wide, "常规距离不开长焦")
+    }
+
+    func testFarSubjectUsesTeleBelowOneAndAboveFive() {
+        XCTAssertEqual(lens(0.7, focus: 0.1), .tele, "远距离 0.5–0.9× 用长焦")
+        XCTAssertEqual(lens(2.0, focus: 0.1), .wide, "远距离 1–4.9× 用主摄")
+        XCTAssertEqual(lens(30, focus: 0.1), .tele, "远距离 5× 以上用长焦")
+    }
+
+    func testMissingLensFallsBackToFixedBands() {
+        let noTele = CameraZoomMapping.adaptiveLens(display: 30, focus: 0.1,
+                                                    hasUltraWide: true, hasWide: true, hasTele: false)
+        XCTAssertEqual(noTele, .wide, "没有长焦就不要假装有")
+    }
+}
