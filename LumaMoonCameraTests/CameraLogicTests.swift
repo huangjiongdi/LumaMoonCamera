@@ -952,3 +952,41 @@ final class ZoomLensMappingTests: XCTestCase {
         XCTAssertEqual(ZoomLens.lens(forDisplay: 300), .tele)
     }
 }
+
+/// v6.1：轮盘"滑不动"的根因是只用圆心角度映射，手指到轮盘上半部分就被夹成最小值。
+final class ZoomRingMathTests: XCTestCase {
+    // 半径取 60，让测试点落进"离开弧线 ±70"的横向映射区间，和真机上的手指位置一致。
+    private let center = CGPoint(x: 195, y: 180)
+    private let radius: CGFloat = 60
+    private let width: CGFloat = 390
+
+    func testLeftEdgeMapsToMinimum() {
+        let fraction = ZoomRingMath.fraction(location: CGPoint(x: 20, y: 100),
+                                             center: center, radius: radius, width: width)
+        XCTAssertEqual(fraction, 0, accuracy: 0.001, "最左端就是最小倍率")
+    }
+
+    func testRightEdgeMapsToMaximum() {
+        let fraction = ZoomRingMath.fraction(location: CGPoint(x: 380, y: 100),
+                                             center: center, radius: radius, width: width)
+        XCTAssertGreaterThan(fraction, 0.98, "最右端接近最大倍率")
+    }
+
+    func testUpperHalfOfRingIsContinuousInsteadOfStuck() {
+        // 圆心在屏幕下边缘，手指滑到轮盘上半部分时角度会小于 200°。
+        // 修复前这里被夹成最小值，横向挪动几乎不变；修复后必须随位置连续变大。
+        let left = ZoomRingMath.fraction(location: CGPoint(x: 120, y: 60),
+                                         center: center, radius: radius, width: width)
+        let right = ZoomRingMath.fraction(location: CGPoint(x: 300, y: 60),
+                                          center: center, radius: radius, width: width)
+        XCTAssertLessThan(left, right)
+        XCTAssertGreaterThan(right - left, 0.3, "上半部分横滑必须能带来明显倍率变化")
+    }
+
+    func testOnArcUsesAngle() {
+        // 正对弧线顶部：角度接近 270°，映射到行程中段。
+        let fraction = ZoomRingMath.fraction(location: CGPoint(x: center.x, y: center.y - radius),
+                                             center: center, radius: radius, width: width)
+        XCTAssertEqual(fraction, 0.5, accuracy: 0.02, "弧线顶部是行程中点（对数刻度）")
+    }
+}

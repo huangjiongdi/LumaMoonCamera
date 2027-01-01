@@ -19,8 +19,18 @@ struct ZoomCapsuleView: View {
 
     @State private var expandedByHold = false
     @State private var holdStartZoom: CGFloat?
+    @State private var pressStartedAt: Date?
+    @State private var holdBase: CGFloat = 1
+    @State private var totalMove: CGSize = .zero
 
     private var span: CGFloat { max(0.01, maximum / max(0.01, minimum)) }
+
+    /// 长按判定：按住超过这个时间就进入"左右滑动变焦"。
+    private static let holdDelay: TimeInterval = 0.18
+    /// 手指抖一点不算拖动：以前用 `LongPressGesture(maximumDistance: 16)` 串 DragGesture，
+    /// 手指稍微一动就被判失败，于是"长按经常触发不出来"。现在只有一个 DragGesture，
+    /// 按住计时到点就进长按态，位移只用来改倍率。
+    private static let moveSlop: CGFloat = 10
 
     var body: some View {
         GeometryReader { geometry in
@@ -33,7 +43,9 @@ struct ZoomCapsuleView: View {
                     Text(driver.readout)
                         .font(.system(size: 15, weight: .semibold, design: .rounded))
                         .monospacedDigit()
-                    Text(expandedByHold ? "左右滑动变焦" : "按住左右滑动 · 轻点开轮盘")
+                    Text(expandedByHold
+                         ? "左右滑动变焦 · 松手收起轮盘"
+                         : (isExpanded ? "轻点胶囊收起轮盘" : "按住左右滑动 · 轻点开轮盘"))
                         .font(.caption2)
                         .foregroundStyle(.white.opacity(0.62))
                 }
@@ -41,58 +53,55 @@ struct ZoomCapsuleView: View {
             }
             .contentShape(Capsule())
             .gesture(
-                LongPressGesture(minimumDuration: 0.16, maximumDistance: 16)
-                    .sequenced(before: DragGesture(minimumDistance: 0))
-                    .onChanged { value in
-                        switch value {
-                        case .first(true):
-                            guard !expandedByHold else { return }
+                DragGesture(minimumDistance: 0)
+                    .onChanged { drag in
+                        if pressStartedAt == nil {
+                            pressStartedAt = Date()
+                            holdBase = readBase()
+                            holdStartZoom = holdBase
+                            totalMove = .zero
+                        }
+                        totalMove = drag.translation
+                        let elapsed = Date().timeIntervalSince(pressStartedAt ?? Date())
+                        let moved = hypot(drag.translation.width, drag.translation.height)
+                        if !expandedByHold, elapsed >= Self.holdDelay || moved >= Self.moveSlop {
                             expandedByHold = true
-                            holdStartZoom = readBase()
-                            driver.forceReadout(readBase())
-                            // 长按：轮盘只显示当前倍率，变焦靠左右滑动。
+                            holdBase = readBase()
+                            holdStartZoom = holdBase
+                            driver.forceReadout(holdBase)
+                            // 长按：把轮盘叫出来只做显示，变焦靠在这条长椭圆上左右滑。
                             onExpand(true)
                             onHoldActive(true)
-                        case .second(true, let drag):
-                            guard let drag else { return }
-                            if !expandedByHold {
-                                expandedByHold = true
-                                holdStartZoom = readBase()
-                                onExpand(true)
-                                onHoldActive(true)
-                            }
-                            // 竖拿手机时手指在快门上方左右滑动：位移走对数比例，
-                            // 滑过半屏就是一整个 0.5×–300× 的行程。
-                            let base = holdStartZoom ?? readBase()
-                            let ratio = Double(base / minimum)
-                            let total = Double(span)
-                            let fractionSpan = total > 1 ? min(1, max(0, CGFloat(log(ratio) / log(total)))) : 0
-                            let fraction = min(1, max(0, fractionSpan + drag.translation.width / width * 0.9))
-                            apply(fraction: fraction)
-                        default:
-                            break
+                        }
+                        guard expandedByHold else { return }
+                        let ratio = Double(max(holdBase, 0.01) / max(minimum, 0.01))
+                        let total = Double(max(1.01, span))
+                        let baseFraction = min(1, max(0, CGFloat(log(ratio) / log(total))))
+                        let fraction = min(1, max(0, baseFraction + drag.translation.width / width * 0.95))
+                        apply(fraction: fraction)
+                    }
+                    .onEnded { drag in
+                        let elapsed = pressStartedAt.map { Date().timeIntervalSince($0) } ?? 1
+                        let moved = hypot(drag.translation.width, drag.translation.height)
+                        pressStartedAt = nil
+                        if expandedByHold {
+                            let value = currentZoom
+                            onCommit(value)
+                            driver.forceReadout(value)
+                            expandedByHold = false
+                            holdStartZoom = nil
+                            onHoldActive(false)
+                            // 松手就收起轮盘；只有短按才会让轮盘常驻。
+                            onExpand(false)
+                        } else if elapsed < 0.6, moved < Self.moveSlop {
+                            // 短按：把轮盘叫出来常驻，之后靠滑轮盘调焦；再点一下收起。
+                            onExpand(!isExpanded)
                         }
                     }
-                    .onEnded { _ in
-                        guard expandedByHold else { return }
-                        let value = currentZoom
-                        onCommit(value)
-                        driver.forceReadout(value)
-                        expandedByHold = false
-                        holdStartZoom = nil
-                        onHoldActive(false)
-                        onExpand(false)
-                    }
             )
-            .onTapGesture {
-                // 轻点：只是把轮盘叫出来，变焦交给轮盘自己滑。
-                guard !expandedByHold else { return }
-                onExpand(!isExpanded)
-            }
         }
         .onAppear {
             driver.forceReadout(readBase())
-            expandedByHold = isExpanded
         }
     }
 

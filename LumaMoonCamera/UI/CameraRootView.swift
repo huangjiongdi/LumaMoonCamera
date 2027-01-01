@@ -252,6 +252,8 @@ struct CameraRootView: View {
                 )
                 .frame(height: 190)
                 .frame(maxHeight: .infinity, alignment: .bottom)
+                // 压在所有预览叠层（九宫格、水平仪、胶囊）之上，手势才不会被底层抢走。
+                .zIndex(30)
                 .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .bottom)))
             }
             Text(previewCaption)
