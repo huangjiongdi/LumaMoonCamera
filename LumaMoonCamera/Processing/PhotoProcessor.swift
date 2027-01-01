@@ -141,7 +141,7 @@ actor PhotoProcessor {
             if ultraTeleSmooth {
                 // 平滑档下把棱角收一半：源图已经被柔化过，再按满强度描边只会把残余颗粒
                 // 描成一圈硬点，正是用户说的"好多颗粒"。
-                edge = min(1, edge * 0.3)
+                edge = 0
             }
             if edge > 0.02 {
                 source = try edgeSharpen(source, amount: edge)
@@ -185,9 +185,8 @@ actor PhotoProcessor {
                                         : min(0.92, effort.sharpenGain + 0.06),
                                       dualStageSharpen: false,
                                       highZoomPolish: true,
-                                      detailMix: ultraTeleSmooth
-                                        ? min(0.92, effort.detailMix * 0.12)
-                                        : min(0.92, effort.detailMix + 0.04))
+                                      detailMix: ultraTeleSmooth ? 0 : min(0.92, effort.detailMix + 0.04),
+                                      ultraTeleSmooth: ultraTeleSmooth)
         }
         // 模型条目自带的预设：精细 = 更密的分块重叠 + 双级锐化，快速 = 更少分块。两者都真实生效。
         effort = effort.adjusted(for: options.model.preset)
@@ -232,7 +231,7 @@ actor PhotoProcessor {
 
         progress(0.92)
         var finalImage = output
-        if ultraTeleSmooth && options.displayZoom >= 60 {
+        if ultraTeleSmooth && options.displayZoom >= 60 && options.tuning.ultraTeleSmoothLevel > 0.9 {
             // 超清之后的第二道：AI 超分本身会在平坦区"造"出一层高频颗粒，
             // 所以 30× 以上在超清之后再按边缘掩膜做一次「只糊平坦区、轮廓不动」的混合。
             // 这是"30× 以下很润、30× 以上像砂纸"的直接对症点：颗粒在平坦区被抹掉，
@@ -612,7 +611,7 @@ actor PhotoProcessor {
             case .macro: modeName = "super-macro"
             case .moon: modeName = "moon"
             }
-            let comment = "LumaMoonCamera | version=3.1 | mode=\(modeName) | model=\(options.model.id) | engine=\(usedModel ? "coreml" : "compatibility-fallback") | displayZoom=\(String(format: "%.3f", Double(options.displayZoom)))x | nativeZoom=\(String(format: "%.3f", Double(options.nativeZoom)))x | softwareCrop=\(String(format: "%.3f", Double(options.extraDigitalCrop)))x | output=\(image.width)x\(image.height) | frames=\(options.frameCount) | multiFrameFusion=\(options.frameCount > 1 ? (options.mode == .moon ? "moon-alignment-only" : "five-frame-average") : "off") | detail=\(options.model.isGenerative ? "estimated-generative" : "estimated-conservative") | detailLevel=\(Int(options.tuning.detailLevel * 100)) | effortLevel=\(Int(options.tuning.effortLevel * 100)) | sharpDenoise=\(options.tuning.sharpDenoiseEnabled ? "on" : "off") | order=denoise>edgeSharpen(masked)>superres>fineSharpen>detailFusion(edge-masked) | denoiseLevel=\(Int(options.tuning.noiseReduction * 100)) | edgeSharpen=\(Int(options.tuning.edgeSharpenLevel * 100)) | sharpenLevel=\(Int(options.tuning.sharpening * 100)) | detailMix=\(Int(options.tuning.detailMixLevel * 100)) | highZoomEdgeBoost=\(options.tuning.highZoomEdgeBoost ? "on" : "off") | highZoomEIS=\(options.tuning.highZoomEISEnabled ? "on" : "off") | ultraTeleSmooth=\(options.tuning.ultraTeleSmoothEnabled ? "on" : "off")@zoom>=30 | ultraTeleSmoothLevel=\(Int(options.tuning.ultraTeleSmoothLevel * 100)) | postSuperresFlatSmooth=\(options.tuning.ultraTeleSmoothEnabled && options.displayZoom >= 30 ? "edge-masked" : "off") | tileSeamBlend=overlap-crossfade+luma-match | autoRotateCapture=\(options.tuning.autoRotatePhotoEnabled ? "device-pose" : "fixed-portrait") | captureAngle=\(options.captureAngle) | frame=\(options.captureAngle % 180 != 0 ? "portrait" : "landscape") | backupRetained=\(options.tuning.keepAlbumCopyEnabled ? "album-copy-final-export" : "false") | moonRelief=\(syntheticMoon ? "synthetic-procedural-not-sensor-data" : "none")"
+            let comment = "LumaMoonCamera | version=3.2 | mode=\(modeName) | model=\(options.model.id) | engine=\(usedModel ? "coreml" : "compatibility-fallback") | displayZoom=\(String(format: "%.3f", Double(options.displayZoom)))x | nativeZoom=\(String(format: "%.3f", Double(options.nativeZoom)))x | softwareCrop=\(String(format: "%.3f", Double(options.extraDigitalCrop)))x | output=\(image.width)x\(image.height) | frames=\(options.frameCount) | multiFrameFusion=\(options.frameCount > 1 ? (options.mode == .moon ? "moon-alignment-only" : "five-frame-average") : "off") | detail=\(options.model.isGenerative ? "estimated-generative" : "estimated-conservative") | detailLevel=\(Int(options.tuning.detailLevel * 100)) | effortLevel=\(Int(options.tuning.effortLevel * 100)) | sharpDenoise=\(options.tuning.sharpDenoiseEnabled ? "on" : "off") | order=denoise>edgeSharpen(masked)>superres>fineSharpen>detailFusion(edge-masked) | denoiseLevel=\(Int(options.tuning.noiseReduction * 100)) | edgeSharpen=\(Int(options.tuning.edgeSharpenLevel * 100)) | sharpenLevel=\(Int(options.tuning.sharpening * 100)) | detailMix=\(Int(options.tuning.detailMixLevel * 100)) | highZoomEdgeBoost=\(options.tuning.highZoomEdgeBoost ? "on" : "off") | highZoomEIS=\(options.tuning.highZoomEISEnabled ? "on" : "off") | ultraTeleSmooth=\(options.tuning.ultraTeleSmoothEnabled ? "on" : "off")@zoom>=30 | ultraTeleSmoothLevel=\(Int(options.tuning.ultraTeleSmoothLevel * 100)) | postSuperresFlatSmooth=\(options.tuning.ultraTeleSmoothEnabled && options.displayZoom >= 30 ? "edge-masked" : "off") | tileSeamBlend=overlap-crossfade+luma-match | autoRotateCapture=\(options.tuning.autoRotatePhotoEnabled ? "device-pose" : "fixed-portrait") | captureAngle=\(options.captureAngle) | frame=\(options.captureAngle % 180 != 0 ? "portrait" : "landscape") | backupRetained=\(options.tuning.keepAlbumCopyEnabled ? "album-copy-final-export" : "false") | moonRelief=\(syntheticMoon ? "synthetic-procedural-not-sensor-data" : "none")"
 
             var metadata = options.sourceMetadata
             var tiff = metadata[kCGImagePropertyTIFFDictionary as String] as? [String: Any] ?? [:]

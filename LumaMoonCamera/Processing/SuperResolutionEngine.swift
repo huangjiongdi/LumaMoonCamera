@@ -66,6 +66,15 @@ final class SuperResolutionEngine {
     func polish(_ image: CGImage, effort: ProcessingEffort, tuning: CaptureTuning, detail: CGImage? = nil) throws -> CGImage {
         var ci = CIImage(cgImage: image)
         let extent = ci.extent
+        // 30× 以上的平滑档：这一档的输入已经没有真实高频，任何 unsharp 都只会在
+        // 窗框、栏杆、头盔这类高对比边上刷出一圈白边（用户说的"边缘抗拒"）。
+        // 所以整段跳过锐化、细节回注与对比度提升，把画面原样交给编码器。
+        if effort.ultraTeleSmooth {
+            guard let plain = context.createCGImage(ci, from: extent, format: .RGBA8, colorSpace: colorSpace) else {
+                return image
+            }
+            return plain
+        }
         if effort.sharpenGain > 0.02 || tuning.sharpening > 0.02 || tuning.edgeSharpenLevel > 0.02 {
             // 上限抬到 0.88，半径仍锁 0.6——只让轮廓变硬（有棱有角），不给白边留空间。
             // 输入已经过"双级降噪 + 边缘掩膜锐化"，这里再小半径收尾不会把噪点描出来。

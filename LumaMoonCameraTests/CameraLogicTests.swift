@@ -882,3 +882,20 @@ final class CaptureFrameDirectionTests: XCTestCase {
         XCTAssertFalse(180 % 180 != 0)
     }
 }
+
+/// v3.2：30× 以上的平滑档必须在引擎里整段跳过收尾锐化，否则高对比边会刷白边。
+final class UltraTeleHaloGuardTests: XCTestCase {
+    func testEffortDefaultsToNoSmoothFlag() {
+        let effort = ProcessingEffort.make(tuning: CaptureTuning(), displayZoom: 5)
+        XCTAssertFalse(effort.ultraTeleSmooth, "中低倍率不能走平滑档")
+    }
+
+    func testSmoothFlagSurvivesPresetAdjustment() {
+        let base = ProcessingEffort(overlap: 12, budgetScale: 1, sharpenGain: 0.4,
+                                    dualStageSharpen: false, highZoomPolish: true,
+                                    detailMix: 0, ultraTeleSmooth: true)
+        let adjusted = base.adjusted(for: .fine)
+        XCTAssertTrue(adjusted.ultraTeleSmooth, "换模型预设不能把平滑档标记丢掉，否则白边会回来")
+        XCTAssertEqual(adjusted.detailMix, 0, accuracy: 0.0001)
+    }
+}

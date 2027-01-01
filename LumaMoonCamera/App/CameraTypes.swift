@@ -460,6 +460,10 @@ struct ProcessingEffort: Equatable {
     /// 这是压涂抹感的关键一步——GAN 模型在数字变焦的糊输入上会生成蜡质纹理，
     /// 混入真实像素能保住颗粒与边缘，代价是不那么"魔法锐"。
     var detailMix: Double = 0.18
+    /// 30× 以上的平滑档：这一档输入本身已经糊到没有真实高频，任何小半径锐化都会在
+    /// 窗框、栏杆、头盔这种高对比边上留白边（用户说的"边缘抗拒"）。
+    /// 标记出来后，引擎收尾阶段整段跳过 unsharp、细节回注与对比度提升，只保留模型输出。
+    var ultraTeleSmooth: Bool = false
 
     static func make(tuning: CaptureTuning, displayZoom: CGFloat) -> ProcessingEffort {
         let detail = max(0, min(1, tuning.detailLevel))
@@ -502,7 +506,8 @@ struct ProcessingEffort: Equatable {
             sharpenGain: min(0.92, max(0.35, sharpenGain + preset.sharpenOffset)),
             dualStageSharpen: dualStageSharpen,
             highZoomPolish: highZoomPolish,
-            detailMix: detailMix)
+            detailMix: detailMix,
+            ultraTeleSmooth: ultraTeleSmooth)
     }
 }
 

@@ -37,7 +37,7 @@
 - `P12_PASSWORD`：p12 密码。
 - `KEYCHAIN_PASSWORD`：临时构建钥匙串密码。
 
-证书和描述文件不进入 Git 历史。构建成功后 IPA、`SHA256SUMS.txt` 和 `model-report.json` 直接发布到 `v3.1` Release，不使用中间 Actions artifacts。
+证书和描述文件不进入 Git 历史。构建成功后 IPA、`SHA256SUMS.txt` 和 `model-report.json` 直接发布到 `v3.2` Release，不使用中间 Actions artifacts。
 
 ## v2.6：30× 以上先把颗粒抹平，再超清
 
@@ -120,6 +120,9 @@ brew install xcodegen
 xcodegen generate --spec project.yml
 ```
 ## 版本
+
+### v3.2
+- 30× 以上整段跳过收尾锐化（unsharp / 细节回注 / 对比度提升），并关掉超清前的边缘锐化：高对比边不再有白边和油画感。
 
 ### v3.1
 - 去掉分块整块半透明重画（重影根因）与 30× 以上的重度细节回注/预锐化，轮廓不再被描成双线。
