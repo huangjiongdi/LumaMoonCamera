@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import CoreImage
 import UIKit
 import Photos
 
@@ -32,6 +33,8 @@ final class CameraController: NSObject, ObservableObject {
     @Published private(set) var nativeZoom: CGFloat = 1
     @Published private(set) var extraDigitalCrop: CGFloat = 1
     @Published private(set) var activeLensDescription = "广角 1×"
+    /// 月亮模式左下角的月相标签（实拍识别或当日推算）。
+    @Published private(set) var moonPhaseLabel = ""
     @Published private(set) var nativeLensConfirmed = true
     @Published private(set) var lastBackupURL: URL?
 
@@ -70,6 +73,12 @@ final class CameraController: NSObject, ObservableObject {
     // MARK: - 实时 AI 超清望远
     private let videoOutput = AVCaptureVideoDataOutput()
     private let videoQueue = DispatchQueue(label: "camera.video-frames", qos: .userInitiated)
+    /// 月亮模式的月相探针：复用视频流，每 1.2 秒读一帧，识别圆盘与亮面比例。
+    private let moonProbe = MoonProcessor()
+    private let moonProbeContext = CIContext(options: [.cacheIntermediates: false])
+    private var moonProbeFlag = false
+    private var moonProbeBusy = false
+    private var lastMoonProbeTime: CFTimeInterval = 0
     private let realtimeEnhancer = RealtimeZoomEnhancer()
     private var videoOutputAttached = false
     /// 供视频队列读取，故意不是 @Published：后台线程每帧都读它。
@@ -167,6 +176,7 @@ final class CameraController: NSObject, ObservableObject {
         modeZooms[mode] = displayZoom
         mode = newMode
         selectedModel = selectedModels[newMode] ?? newMode.defaultModel
+        if newMode == .moon { refreshMoonPhaseLabelNow() } else if !moonPhaseLabel.isEmpty { moonPhaseLabel = "" }
         CameraHaptics.modeChanged()
         resetZoomRequests()
         let targetZoom = newMode == .moon ? 5 : (newMode == .macro ? 0.5 : (modeZooms[newMode] ?? 1))
@@ -266,12 +276,23 @@ final class CameraController: NSObject, ObservableObject {
         return ZoomInterpolation.frameInterval(maxFrameRate: maxFPS)
     }
 
+    /// 设备此刻真正交付的显示倍率（虚拟多摄按基准换算，物理镜头按该镜头的基准换算）。
+    private func currentDeviceDisplayZoom() -> CGFloat {
+        guard let device = videoDeviceInput?.device else { return lastRequestedDisplay }
+        if let virtual = virtualDevice, device === virtual {
+            return VirtualZoomMath.display(forFactor: device.videoZoomFactor, base: virtualDisplayBase)
+        }
+        return device.videoZoomFactor * lockedLens.displayBase
+    }
+
     private func startZoomTicker() {
         dispatchPrecondition(condition: .onQueue(sessionQueue))
         guard zoomTicker == nil else { return }
         let interval = zoomTickInterval
-        // 起点取上一次真正落定的倍率，ticker 重新起跑时不会从旧值一路"抢跑"过去。
-        zoomInterpApplied = max(0.5, lastRequestedDisplay)
+        // 起点必须取"设备此刻真正的倍率"：上次请求的目标可能从没落进设备
+        // （拖动中途松手、或刚跨过镜头边界），拿它当起点会让第一帧就跳一下，
+        // 观感正是"一抽一抽"里的那一下。
+        zoomInterpApplied = max(0.5, currentDeviceDisplayZoom())
         let timer = DispatchSource.makeTimerSource(queue: sessionQueue)
         timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(2))
         timer.setEventHandler { [weak self] in self?.advanceZoomInterpolation(interval: interval) }
@@ -455,7 +476,8 @@ final class CameraController: NSObject, ObservableObject {
             tuning: tuning,
             extraDigitalCrop: extraDigitalCrop,
             displayZoom: displayZoom,
-            nativeZoom: nativeZoom
+            nativeZoom: nativeZoom,
+            moonPhasePriority: tuning.moonPhasePriority
         )
         // 快门那一刻就把方向定下来：横拍给 0/180，竖拍给 90，倒拿给 270。
         // 后面既写进输出连接，也交给后处理做"画幅跟方向一致"的兜底。
@@ -602,6 +624,9 @@ final class CameraController: NSObject, ObservableObject {
                 return
             }
         }
+
+        // 首次装配也把预览抬到 60fps：变焦过渡的段数上限就是预览帧率。
+        preferHighPreviewFrameRate(on: device)
 
         if session.outputs.contains(photoOutput) == false {
             guard session.canAddOutput(photoOutput) else { return }
@@ -889,7 +914,11 @@ final class CameraController: NSObject, ObservableObject {
             previewView?.showEnhanced(nil)
             realtimeEnhancer.reset()
         }
-        sessionQueue.async { self.setVideoOutputAttached(wants) }
+        // 月亮模式也要视频流：只是为了让左下角的月相标签能读实时画面，
+        // 与实时超清共用同一条 output，退出月亮模式时一起摘掉。
+        let wantsProbe = mode == .moon && isSessionRunning && !isCapturing
+        moonProbeFlag = wantsProbe
+        sessionQueue.async { self.setVideoOutputAttached(wants || wantsProbe) }
     }
 
     /// 取景框上方胶囊的开关。
@@ -949,7 +978,10 @@ final class CameraController: NSObject, ObservableObject {
         let forceSwitch = publishUI
         let requested = clampDisplayZoom(requestedDisplayZoom)
         lastRequestedDisplay = requested
-        if CameraZoomMapping.usesVirtualCamera(nonlinear: tuning.nonlinearZoomEnabled,
+        // 虚拟多摄的最小倍率是 1×（它自己的 1.0 就是主摄视野）：0.5–0.99 交给物理超广角，
+        // 否则 0.5× 会被设备下限抬成 1×，看起来就是「0.5 倍没用、1 倍变成了 0.5 的画面」。
+        if requested >= 0.985,
+           CameraZoomMapping.usesVirtualCamera(nonlinear: tuning.nonlinearZoomEnabled,
                                                adaptive: tuning.adaptiveLensEnabled),
            let virtual = virtualDevice,
            videoDeviceInput?.device === virtual {
@@ -989,16 +1021,31 @@ final class CameraController: NSObject, ObservableObject {
             let native = min(maximumNative, max(0.5, requested / lensForRequest.displayBase))
             plan = CameraZoomPlan(lens: lensForRequest, nativeFactor: native, extraCrop: 1)
         }
+        // 拖动阶段优先流畅：换 input 会重配 session、视频流中断几百毫秒，观感就是「一卡一抽」。
+        // 只要当前这颗镜头靠数字变焦还能覆盖目标倍率，就先不换，松手（publishUI）那一刻再落定。
+        if !forceSwitch, let current = videoDeviceInput?.device, current !== physicalDevices[plan.lens] {
+            let base = max(0.5, lockedLens.displayBase)
+            let neededNative = requested / base
+            let cap = min(current.activeFormat.videoMaxZoomFactor, current.maxAvailableVideoZoomFactor)
+            let floorNative = max(0.1, current.minAvailableVideoZoomFactor)
+            if neededNative >= floorNative - 0.001, neededNative <= cap + 0.001 {
+                applyNativeZoom(neededNative, on: current, smooth: false)
+                handoffHoldDevice = nil
+                return
+            }
+        }
         let lensChanged = lensForRequest != lockedLens
         guard switchToLens(plan.lens, display: requested) else {
             DispatchQueue.main.async { self.statusMessage = "该焦段的物理镜头暂不可用" }
             return
         }
         if let device = videoDeviceInput?.device {
-            // 换镜头这一下用 ramp 过渡（约 0.18 秒推到位），避免"跳一下"；
-            // 同镜头内的连续拖动走直接赋值，跟着手指 60 帧走，不做额外插值。
-            applyNativeZoom(plan.nativeFactor, on: device, smooth: lensChanged)
+            // 一律直接赋值，不再为换镜头单开 ramp：ticker 每 1/30–1/60 秒推进一次，
+            // ramp 与它在同一个 videoZoomFactor 上互抢（ramp 被 cancel 到一半又被写回），
+            // 现场表现就是"一卡一抽"。换镜头本身视野等价，直接写不会跳。
+            applyNativeZoom(plan.nativeFactor, on: device, smooth: false)
         }
+        _ = lensChanged
         handoffHoldDevice = nil
         // 锁定镜头方案下画面完全由设备变焦决定，预览层不再叠加放大，避免“设备没变、画面却跳”。
         // 只在上一帧还带着放大时才复位，拖动中每帧都派发会平白多一次主线程调度。
@@ -1122,10 +1169,12 @@ final class CameraController: NSObject, ObservableObject {
         guard let device = videoDeviceInput?.device else { return 2 }
         guard device.deviceType == .builtInTripleCamera
             || device.deviceType == .builtInDualWideCamera else { return 1 }
-        if let first = device.virtualDeviceSwitchOverVideoZoomFactors.first?.doubleValue,
-           first > 0.2 {
-            return CGFloat(first)
-        }
+        // 虚拟多摄的 videoZoomFactor 1.0 **恒等于最广的 constituent**（0.5× 超广角），
+        // 主摄 = 2.0、长焦 = 10.0，这个基准与机型无关，必须写死 2。
+        // 绝不能读 virtualDeviceSwitchOverVideoZoomFactors 去猜：iPhone 16 Pro Max 上它
+        // 报的第一个值是 1.0，按它算 base=1，于是 0.5× 被设备下限顶到 1.0（"0.5 倍没有用"），
+        // 1× 落到 factor 1.0，也就是超广角的视野（"1 倍变成 0.5 的镜头和倍数"）。
+        _ = device
         return 2
     }
 
@@ -1147,9 +1196,12 @@ final class CameraController: NSObject, ObservableObject {
         let deliveredDisplay = VirtualZoomMath.display(forFactor: applied, base: base)
 
         let stepping = zoomTicker != nil
-        let jump = abs(device.videoZoomFactor - applied) > max(0.75, applied * 0.08)
-        // 拖动中每帧只推进一点：直写最平滑。点档位/松手的大跳变才走 ramp。
-        applyNativeZoom(applied, on: device, smooth: jump && !stepping, useDeviceMaximum: true)
+        let distance = abs(device.videoZoomFactor - applied)
+        let jump = distance > max(0.75, applied * 0.08)
+        // 虚拟多摄交给设备自己 ramp：系统按 60fps 视频流插值，并在 constituent 交接点做
+        // 无黑帧的交叉，比每帧直写 videoZoomFactor 顺得多（直写会在交接点卡一两帧）。
+        // 目标每帧都在变，所以不 cancel 旧 ramp——再次调用 ramp 会从当前位置续上新目标。
+        applyNativeZoom(applied, on: device, smooth: stepping || jump, useDeviceMaximum: true)
 
         lockedLens = ZoomLens.lens(forDisplay: requested)
         let extraCrop = VirtualZoomMath.extraCrop(requested: requested, deliveredDisplay: deliveredDisplay)
@@ -1172,6 +1224,25 @@ final class CameraController: NSObject, ObservableObject {
             if self.samplingIsHighRes { self.samplingIsHighRes = false }
             self.updateRealtimeSuperResIfNeeded()
             self.refreshMotionStabilization()
+        }
+    }
+
+    /// 把当前格式的预览帧率抬到 60fps（格式支持时）。变焦插值按帧率推进，
+    /// 30fps 预览最多只能做到 30 段过渡，抬到 60 就是 60 段——这是"变焦要 30–60 帧"的硬件前提。
+    /// 必须在 session 配置事务内调用。
+    private func preferHighPreviewFrameRate(on device: AVCaptureDevice) {
+        let best = device.activeFormat.videoSupportedFrameRateRanges
+            .max { $0.maxFrameRate < $1.maxFrameRate }
+        guard let best, best.maxFrameRate >= 55 else { return }
+        let duration = CMTime(value: 1, timescale: 60)
+        guard device.activeVideoMinFrameDuration != duration else { return }
+        do {
+            try device.lockForConfiguration()
+            device.activeVideoMinFrameDuration = duration
+            device.activeVideoMaxFrameDuration = duration
+            device.unlockForConfiguration()
+        } catch {
+            // 这颗格式不接受 60fps 就维持原样，不把它当致命错误。
         }
     }
 
@@ -1267,6 +1338,7 @@ final class CameraController: NSObject, ObservableObject {
         lastLensSwitchAt = CACurrentMediaTime()
         resetLensHysteresis()
         prepareFormats(for: target)
+        preferHighPreviewFrameRate(on: target)
         session.commitConfiguration()
         if let connection = photoOutput.connection(with: .video), connection.isVideoRotationAngleSupported(90) {
             connection.videoRotationAngle = 90
@@ -1366,16 +1438,16 @@ final class CameraController: NSObject, ObservableObject {
             let value = min(cap, max(floor, native))
             let delta = abs(device.videoZoomFactor - value)
             guard delta > 0.0008 else { return }
-            // 刚换完镜头的那次 ramp 正在跑，而插值的下一步只差一点点：
-            // 这时候别 cancel，让 ramp 把过渡走完，否则换镜头那一下会变成"跳一下"。
-            if !smooth, device.isRampingVideoZoom, delta < 0.35 { return }
-            if device.isRampingVideoZoom { device.cancelVideoZoomRamp() }
-            if smooth, delta > 0.02 {
-                // 约 0.18 秒走完全程：跨镜头时观感是连续推近/拉远，而不是"跳一下"。
+            if smooth {
+                // 目标距离按"50ms 走完"折成速率：拖动中每帧差距都小，速率不会掉到
+                // 0.6 那种慢速，也就不会出现"跟不上手指、随后猛地追上来"的抽动。
+                // 正在 ramp 时**不要** cancel：再次调用 ramp 会从当前位置平滑续上新目标，
+                // cancel 才是让画面一顿一顿的真正原因。
                 // ramp 的第二个参数是 Float，传 CGFloat 会编译不过（v3.3 构建就折在这里）。
-                let rate = max(2.0, Float(delta / 0.18))
+                let rate = max(0.5, min(64, Float(delta / 0.05)))
                 device.ramp(toVideoZoomFactor: value, withRate: rate)
             } else {
+                if device.isRampingVideoZoom { device.cancelVideoZoomRamp() }
                 device.videoZoomFactor = value
             }
         } catch {
@@ -1748,12 +1820,50 @@ extension CameraController: AVCapturePhotoCaptureDelegate {
     }
 }
 
+extension CameraController {
+    /// 每 1.2 秒读一帧预览：找圆盘、算亮面比例与盈亏方向，更新左下角标签。
+    /// 全部在 videoQueue 上跑（512 宽的灰度分析，单次几毫秒），主线程只收一个字符串。
+    fileprivate func probeMoonPhase(_ buffer: CVPixelBuffer) {
+        let now = CACurrentMediaTime()
+        guard now - lastMoonProbeTime >= 1.2, !moonProbeBusy else { return }
+        lastMoonProbeTime = now
+        moonProbeBusy = true
+        let ci = CIImage(cvPixelBuffer: buffer)
+        let longest = max(1, max(ci.extent.width, ci.extent.height))
+        let scale = 512 / longest
+        let small = ci.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let frame = moonProbeContext.createCGImage(small, from: small.extent)
+
+        let calendar = MoonPhaseMath.calendarState()
+        var label = "月相 \(calendar.phase.title) · 当日推算 \(Int((calendar.illuminatedFraction * 100).rounded()))%"
+        if let frame,
+           let disc = moonProbe.detectDisc(in: frame),
+           let observation = MoonPhaseDetector.observe(image: frame, disc: disc),
+           observation.confidence >= MoonPhaseDetector.usableConfidence {
+            label = "月相 \(observation.phase.title) · 实拍识别 \(Int((observation.illuminatedFraction * 100).rounded()))%"
+        }
+        moonProbeBusy = false
+        DispatchQueue.main.async {
+            if self.moonPhaseLabel != label { self.moonPhaseLabel = label }
+        }
+    }
+
+    /// 进入月亮模式时先把标签刷成当天月相，别等第一帧。
+    func refreshMoonPhaseLabelNow() {
+        let calendar = MoonPhaseMath.calendarState()
+        let label = "月相 \(calendar.phase.title) · 当日推算 \(Int((calendar.illuminatedFraction * 100).rounded()))%"
+        if moonPhaseLabel != label { moonPhaseLabel = label }
+    }
+}
+
 extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate {
     func captureOutput(_ output: AVCaptureOutput,
                        didOutput sampleBuffer: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
-        guard output === videoOutput, realtimeActiveFlag else { return }
+        guard output === videoOutput else { return }
         guard let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        if moonProbeFlag { probeMoonPhase(buffer) }
+        guard realtimeActiveFlag else { return }
         realtimeEnhancer.handle(pixelBuffer: buffer)
     }
 }

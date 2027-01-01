@@ -195,12 +195,23 @@ struct CameraRootView: View {
                 .allowsHitTesting(false)
 
             if camera.mode == .moon {
-                Text("5×–200× 长焦裁切 · 3 帧按圆形光源圆心对齐 · 环形山为程序化模拟纹理")
+                Text("5×–200× 长焦裁切 · 3 帧按圆形光源圆心对齐 · 月面纹理来自内置贴图合成")
                     .font(.caption)
                     .padding(7)
                     .background(.black.opacity(0.55), in: Capsule())
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .padding(.top, 14)
+                    .allowsHitTesting(false)
+                // 左下角常驻月相标签：实拍识别优先，识别不可信时显示当日推算。
+                Text(camera.moonPhaseLabel.isEmpty ? "月相 识别中…" : camera.moonPhaseLabel)
+                    .font(.caption.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.yellow)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(.black.opacity(0.62), in: Capsule())
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                    .padding(10)
                     .allowsHitTesting(false)
             }
             // 30× 以上才出现的实时超清望远胶囊：点一下就能开关。

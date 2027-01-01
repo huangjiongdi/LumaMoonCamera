@@ -7,7 +7,8 @@ import CoreGraphics
 /// 于是有的预览帧跨了两步变焦、下一帧一步都不动，观感就是一卡一抽。
 /// 现在推进频率跟着预览帧率走，每帧推进剩余差值的固定比例，画面每帧的变化量才均匀。
 enum ZoomInterpolation {
-    /// 时间常数：约 55ms 收拢到目标。再小就抖，再大就跟不上手指。
+    /// 时间常数：约 55ms 收拢到目标。60fps 下每帧推进约 27%，跟手且连续；
+    /// 90ms 时手感偏"追不上"，120ms 以上每帧变化过大反而发跳。
     static let timeConstant: TimeInterval = 0.055
     /// 认为已经到位的阈值（显示倍率单位）。
     static let settleEpsilon: CGFloat = 0.0015

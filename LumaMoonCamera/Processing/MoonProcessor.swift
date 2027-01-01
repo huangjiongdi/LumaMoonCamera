@@ -7,6 +7,10 @@ struct MoonProcessingResult {
     let image: CGImage
     let moonDetected: Bool
     let framesFused: Int
+    /// 本次采用的月相（实拍识别或当日推算）。
+    let phase: MoonPhaseState
+    /// 月面纹理的来源：`library-phase` 是内置月面贴图按相位合成，`procedural` 是程序化环形山，`none` 表示没贴。
+    let textureKind: String
     /// True when the three frames were registered on the circle of the light source itself
     /// (centre + radius) instead of a generic translational match.
     let discRegistered: Bool
@@ -21,7 +25,10 @@ final class MoonProcessor {
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
     private lazy var context = CIContext(options: [.workingColorSpace: colorSpace, .cacheIntermediates: false])
 
-    func process(images: [CGImage], synthesizeTexture: Bool = true) -> MoonProcessingResult? {
+    func process(images: [CGImage],
+                 priority: MoonPhasePriority = .captured,
+                 calendar: MoonPhaseState = MoonPhaseMath.calendarState(),
+                 synthesizeTexture: Bool = true) -> MoonProcessingResult? {
         guard let originalBase = images.first else { return nil }
         // Three full-resolution captures plus aligned copies can exceed the per-app memory limit.
         // Align and fuse at a bounded working size; the selected SR pipeline runs afterwards.
@@ -78,22 +85,66 @@ final class MoonProcessor {
             }
         }
 
-        var textureSynthesized = false
+        var textureKind = "none"
+        var phase = calendar
         if let found = disc ?? detectDisc(in: fused) {
             disc = found
-            if synthesizeTexture, found.radius > 12,
-               let textured = MoonTextureSynthesizer.synthesize(image: fused, disc: found, strength: textureStrength(for: found), colorSpace: colorSpace) {
-                fused = textured
-                textureSynthesized = true
+            // 先按实际拍到的形状读一次相位；设置里选「优先当日月相」时直接采信日历。
+            if priority == .captured,
+               let observation = MoonPhaseDetector.observe(image: fused, disc: found),
+               observation.confidence >= MoonPhaseDetector.usableConfidence {
+                phase = MoonPhaseMath.capturedState(illuminatedFraction: observation.illuminatedFraction,
+                                                    waxing: observation.waxing,
+                                                    confidence: observation.confidence)
+            }
+            if synthesizeTexture, found.radius > 12 {
+                if let textured = applyPhaseTexture(to: fused, disc: found, phase: phase) {
+                    fused = textured
+                    textureKind = "library-phase"
+                } else if let textured = MoonTextureSynthesizer.synthesize(image: fused, disc: found,
+                                                                          strength: textureStrength(for: found),
+                                                                          colorSpace: colorSpace) {
+                    fused = textured
+                    textureKind = "procedural"
+                }
             }
             let padded = paddedMoonRect(discRect(found), image: fused)
             if let cropped = fused.cropping(to: padded) {
                 return MoonProcessingResult(image: cropped, moonDetected: true, framesFused: fusedCount,
-                                            discRegistered: discRegistered, textureSynthesized: textureSynthesized)
+                                            phase: phase, textureKind: textureKind,
+                                            discRegistered: discRegistered,
+                                            textureSynthesized: textureKind != "none")
             }
         }
         return MoonProcessingResult(image: fused, moonDetected: false, framesFused: fusedCount,
-                                    discRegistered: discRegistered, textureSynthesized: textureSynthesized)
+                                    phase: phase, textureKind: textureKind,
+                                    discRegistered: discRegistered,
+                                    textureSynthesized: textureKind != "none")
+    }
+
+    /// 把内置月面贴图按相位贴到圆盘上。裁剪区与程序化路径一致，保证两条路画的是同一块。
+    private func applyPhaseTexture(to image: CGImage, disc: MoonDisc, phase: MoonPhaseState) -> CGImage? {
+        let clipped = CGRect(x: disc.center.x - disc.radius * 1.04,
+                             y: disc.center.y - disc.radius * 1.04,
+                             width: disc.radius * 2.08,
+                             height: disc.radius * 2.08)
+            .intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height)).integral
+        guard clipped.width >= 8, clipped.height >= 8,
+              let base = rgbaContext(width: Int(clipped.width), height: Int(clipped.height)) else { return nil }
+        base.interpolationQuality = .high
+        base.draw(image, in: CGRect(x: -clipped.origin.x, y: -clipped.origin.y,
+                                    width: CGFloat(image.width), height: CGFloat(image.height)))
+        let center = CGPoint(x: disc.center.x - clipped.origin.x, y: disc.center.y - clipped.origin.y)
+        guard MoonPhaseRenderer.apply(base: base, center: center, radius: disc.radius,
+                                      state: phase, width: Int(clipped.width), height: Int(clipped.height)) else {
+            return nil
+        }
+        return base.makeImage()
+    }
+
+    private func rgbaContext(width: Int, height: Int) -> CGContext? {
+        CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                  space: colorSpace, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
     }
 
     /// Bigger discs can carry more relief; a tiny far moon gets a gentler effect so the result does

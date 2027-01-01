@@ -138,6 +138,23 @@ struct CameraSettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
+                Section("月相与月面纹理") {
+                    Picker("月面形状以谁为准", selection: $camera.tuning.moonPhasePriority) {
+                        ForEach(MoonPhasePriority.allCases, id: \.self) { priority in
+                            Text(priority.title).tag(priority)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    Text("优先实际拍摄（默认）：先读实拍里那颗圆形光源的亮面比例与盈亏方向，置信度够就用它，不够才退回当天月相。优先当日月相：一律按天文计算（朔望月 29.53 天）定形状，适合拍路灯、室内圆灯这类并非月亮的圆形光源。无论哪种，成片都是内置月面贴图按该相位用几何明暗界线合成，是模拟效果，不是传感器记录的真实环形山。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("月亮模式左下角会常驻一个月相标签：实拍识别成功写「实拍识别」，失败或过曝写「当日推算」。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
                 Section("拍摄方向") {
                     Toggle("识别拍摄方向 · 自动旋转照片", isOn: $camera.tuning.autoRotatePhotoEnabled)
                     Text("打开后每次按下快门前都会读一次设备的真实姿态（用系统的 RotationCoordinator，带地平线微倾斜补偿）：竖着拿存出来是竖幅，横着拿存出来是横幅，倒着拿也是正的。也就是说横拍的照片打开就是横的宽幅，竖拍的照片就是竖的高幅，而不是一律按竖的存。关掉后恢复原来的固定竖拍行为。")

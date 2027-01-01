@@ -1240,3 +1240,73 @@ final class VirtualZoomMathTests: XCTestCase {
         XCTAssertEqual(VirtualZoomMath.factor(forDisplay: 1, base: 0, floor: 1, cap: 100), 2, accuracy: 0.0001)
     }
 }
+
+/// v11.0：月相库与月相识别。
+final class MoonPhaseTests: XCTestCase {
+    private func utc(_ string: String) -> Date {
+        let formatter = ISO8601DateFormatter()
+        return formatter.date(from: string) ?? Date(timeIntervalSince1970: 0)
+    }
+
+    func testNewMoonDateHasAlmostNoIllumination() {
+        // 2024-01-11 11:57 UTC 是朔。
+        let state = MoonPhaseMath.calendarState(on: utc("2024-01-11T12:00:00Z"))
+        XCTAssertLessThan(state.illuminatedFraction, 0.02)
+        XCTAssertEqual(state.phase, .newMoon)
+        XCTAssertEqual(state.source, .calendar)
+    }
+
+    func testFullMoonDateIsFullyLit() {
+        // 2024-01-25 17:54 UTC 是望。
+        let state = MoonPhaseMath.calendarState(on: utc("2024-01-25T18:00:00Z"))
+        XCTAssertGreaterThan(state.illuminatedFraction, 0.98)
+        XCTAssertEqual(state.phase, .fullMoon)
+    }
+
+    func testFirstQuarterIsWaxingAndLastQuarterIsWaning() {
+        // 2024-01-18 03:52 UTC 上弦；2024-02-02 23:18 UTC 下弦。
+        let first = MoonPhaseMath.calendarState(on: utc("2024-01-18T04:00:00Z"))
+        XCTAssertEqual(first.phase, .firstQuarter)
+        XCTAssertTrue(first.waxing)
+        let last = MoonPhaseMath.calendarState(on: utc("2024-02-02T23:30:00Z"))
+        XCTAssertEqual(last.phase, .lastQuarter)
+        XCTAssertFalse(last.waxing)
+    }
+
+    func testPhaseMappingBoundaries() {
+        XCTAssertEqual(MoonPhaseMath.phase(illuminatedFraction: 0.01, waxing: true), .newMoon)
+        XCTAssertEqual(MoonPhaseMath.phase(illuminatedFraction: 0.20, waxing: true), .waxingCrescent)
+        XCTAssertEqual(MoonPhaseMath.phase(illuminatedFraction: 0.20, waxing: false), .waningCrescent)
+        XCTAssertEqual(MoonPhaseMath.phase(illuminatedFraction: 0.50, waxing: true), .firstQuarter)
+        XCTAssertEqual(MoonPhaseMath.phase(illuminatedFraction: 0.50, waxing: false), .lastQuarter)
+        XCTAssertEqual(MoonPhaseMath.phase(illuminatedFraction: 0.80, waxing: false), .waningGibbous)
+        XCTAssertEqual(MoonPhaseMath.phase(illuminatedFraction: 0.99, waxing: true), .fullMoon)
+    }
+
+    func testTerminatorGeometryMatchesQuarterAndFull() {
+        // 半亮：右半亮。
+        XCTAssertTrue(MoonPhaseMath.isLit(dx: 0.5, dy: 0, illuminatedFraction: 0.5, waxing: true))
+        XCTAssertFalse(MoonPhaseMath.isLit(dx: -0.5, dy: 0, illuminatedFraction: 0.5, waxing: true))
+        // 满月亮整圆，新月整圆不亮。
+        XCTAssertTrue(MoonPhaseMath.isLit(dx: -0.9, dy: 0.2, illuminatedFraction: 1, waxing: true))
+        XCTAssertFalse(MoonPhaseMath.isLit(dx: 0.9, dy: -0.2, illuminatedFraction: 0, waxing: true))
+        // 亏相：左半亮。
+        XCTAssertTrue(MoonPhaseMath.isLit(dx: -0.5, dy: 0, illuminatedFraction: 0.5, waxing: false))
+        XCTAssertFalse(MoonPhaseMath.isLit(dx: 0.5, dy: 0, illuminatedFraction: 0.5, waxing: false))
+    }
+
+    func testMoonPhasePriorityPersists() {
+        var tuning = CaptureTuning()
+        tuning.moonPhasePriority = .calendar
+        let data = try? JSONEncoder().encode(tuning)
+        let restored = data.flatMap { try? JSONDecoder().decode(CaptureTuning.self, from: $0) }
+        XCTAssertEqual(restored?.moonPhasePriority, .calendar)
+        // 旧存档没有这个键时按默认（实拍优先）补齐。
+        XCTAssertEqual(CaptureTuning().moonPhasePriority, .captured)
+    }
+
+    func testBuiltInMoonTextureIsBundled() {
+        // 资源缺失时渲染会静默退回程序化纹理，所以这里明确守住"贴图真的打进包里"。
+        XCTAssertTrue(MoonPhaseLibrary.isAvailable, "内置月面贴图 moonDisc.png 必须打进 App 包")
+    }
+}

@@ -342,6 +342,8 @@ struct CaptureTuning: Equatable, Codable {
     /// 细节回注强度：把真实（低分辨率）像素的边缘高频按这个强度混回超分结果。
     /// v2.3 起只混"边缘带"，不再全图按比例叠——全图叠一层低分辨率图正是涂抹感的来源。
     var detailMixLevel: Double = 0.55
+    /// 月面形状的优先权：默认按实际拍到的圆形光源形状；改选「当日月相」就以天文计算为准。
+    var moonPhasePriority: MoonPhasePriority = .captured
 
     /// 全默认参数 init：既能写 `CaptureTuning()`，也能按名字挑几项覆盖（预览、图库回处理、测试都在用）。
     init(exposureBias: Float = -0.3,
@@ -371,7 +373,8 @@ struct CaptureTuning: Equatable, Codable {
          keepAlbumCopyEnabled: Bool = true,
          realtimeSuperResEnabled: Bool = true,
          realtimeSuperResModelID: String = "",
-         detailMixLevel: Double = 0.55) {
+         detailMixLevel: Double = 0.55,
+         moonPhasePriority: MoonPhasePriority = .captured) {
         self.exposureBias = exposureBias
         self.manualExposureEnabled = manualExposureEnabled
         self.iso = iso
@@ -400,6 +403,7 @@ struct CaptureTuning: Equatable, Codable {
         self.realtimeSuperResEnabled = realtimeSuperResEnabled
         self.realtimeSuperResModelID = realtimeSuperResModelID
         self.detailMixLevel = detailMixLevel
+        self.moonPhasePriority = moonPhasePriority
     }
 }
 
@@ -413,7 +417,7 @@ extension CaptureTuning {
         case ultraTeleSmoothEnabled, ultraTeleSmoothLevel, keepAlbumCopyEnabled
         case realtimeSuperResEnabled, realtimeSuperResModelID, autoRotatePhotoEnabled
         case nonlinearZoomEnabled, adaptiveLensEnabled, extremeStabilizationEnabled
-        case detailMixLevel
+        case detailMixLevel, moonPhasePriority
     }
 
     /// 兼容旧版本落盘的设置：缺字段（比如 v2.2 新加的边缘锐化）不抛错，按默认值补齐，
@@ -461,6 +465,8 @@ extension CaptureTuning {
                                                                   forKey: .realtimeSuperResModelID))
             ?? base.realtimeSuperResModelID
         detailMixLevel = number(.detailMixLevel, base.detailMixLevel)
+        let priorityRaw = (try? container.decodeIfPresent(String.self, forKey: .moonPhasePriority)) ?? nil
+        moonPhasePriority = priorityRaw.flatMap(MoonPhasePriority.init(rawValue:)) ?? base.moonPhasePriority
     }
 
     func encode(to encoder: Encoder) throws {
@@ -493,6 +499,7 @@ extension CaptureTuning {
         try container.encode(realtimeSuperResEnabled, forKey: .realtimeSuperResEnabled)
         try container.encode(realtimeSuperResModelID, forKey: .realtimeSuperResModelID)
         try container.encode(detailMixLevel, forKey: .detailMixLevel)
+        try container.encode(moonPhasePriority.rawValue, forKey: .moonPhasePriority)
     }
 }
 
@@ -655,10 +662,15 @@ enum CameraZoomMapping {
     /// 镜头方案：任一平滑开关打开就需要虚拟多摄像（整机重挂设备），
     /// 两个都关就只连物理镜头、按倍率分段锁定。
     static func usesVirtualCamera(nonlinear: Bool, adaptive: Bool) -> Bool {
-        // 只有"非线性变焦"需要虚拟多摄来获得连续的镜头过渡。
-        // "自适应镜头"要按对焦距离强制指定某一颗物理镜头，虚拟相机做不到这件事，
-        // 所以它单独打开时仍然挂物理镜头，由 adaptiveLens(forDisplay:focus:) 决定用哪颗。
-        nonlinear
+        // 只有"非线性变焦"单独打开时才接虚拟多摄：整段 0.5×–300× 由 AVFoundation 连续交接，
+        // 没有 input 切换、没有黑帧。
+        //
+        // 一旦同时打开"自适应镜头"，虚拟相机就退场：自适应要按对焦距离强制指定某一颗
+        // 物理镜头（贴脸用超广角、远距用长焦），虚拟设备做不到这件事——它只会按倍率自动
+        // 交接，而倍率基准一换，0.5× 与 1× 就会落在错误的镜头上（用户实测的"0.5 没用、
+        // 1× 变成 0.5 的镜头"）。两个都开时以自适应优先：物理镜头按距离选，跨段直接换 input，
+        // 换来的是三颗镜头全部真实参与、倍率读数与视野严格对应。
+        nonlinear && !adaptive
     }
 
     /// 自适应镜头：按对焦位置分三档决定镜头归属（纯函数，便于核验）。
@@ -759,6 +771,8 @@ struct ProcessingOptions {
     let extraDigitalCrop: CGFloat
     let displayZoom: CGFloat
     let nativeZoom: CGFloat
+    /// 月面形状以「实拍识别」还是「当日天文月相」为准。
+    var moonPhasePriority: MoonPhasePriority = .captured
     var frameCount: Int = 1
     var sourceMetadata: [String: Any] = [:]
     /// 按快门那一刻的输出连接旋转角（0 / 90 / 180 / 270）。90 / 270 表示竖拍、
