@@ -269,7 +269,38 @@ final class SuperResolutionEngine {
                         width: core.width * modelScaleX,
                         height: core.height * modelScaleY
                     ).integral
-                    guard let useful = output.cropping(to: keep) else { throw ProcessingError.modelOutputInvalid }
+                    guard let rawUseful = output.cropping(to: keep) else { throw ProcessingError.modelOutputInvalid }
+
+                    // 逐块亮度对齐：每个分块都是独立推理，GAN 会给出略有差别（甚至明显不同）的整体
+                    // 亮度与对比，直接按块拼回去就是用户说的"横向色带 / 撕裂和分割"。把这一块的亮度
+                    // 均值拉回源图同一区域，块与块之间才不会一格一格跳。
+                    let coreReference = source.cropping(to: core) ?? tile
+                    let useful = matchLuminance(rawUseful, to: coreReference) ?? rawUseful
+
+                    // 重叠带交叉淡化：先按 50% 透明度把整块（含 overlap）画一遍，再用不透明重画
+                    // 核心区。重叠带因此是两块各一半的混合、宽度等于 overlap，接缝被摊开成一段
+                    // 渐变而不是一条硬线；核心区仍是一次推理结果，细节不被二次模糊。
+                    let tileOutputRect = CGRect(
+                        x: 0,
+                        y: 0,
+                        width: CGFloat(tile.width) * modelScaleX,
+                        height: CGFloat(tile.height) * modelScaleY
+                    ).integral
+                    if let tileOutput = output.cropping(to: tileOutputRect),
+                       tileOutput.width > 0, tileOutput.height > 0 {
+                        let bandLeft = (tileRect.minX * scaleX).rounded()
+                        let bandRight = (tileRect.maxX * scaleX).rounded()
+                        let bandTop = (tileRect.minY * scaleY).rounded()
+                        let bandBottom = (tileRect.maxY * scaleY).rounded()
+                        canvas.setAlpha(0.5)
+                        canvas.draw(tileOutput, in: CGRect(
+                            x: bandLeft,
+                            y: CGFloat(target.height) - bandBottom,
+                            width: bandRight - bandLeft,
+                            height: bandBottom - bandTop
+                        ))
+                        canvas.setAlpha(1)
+                    }
 
                     // Computing both edges independently makes neighboring destinations meet exactly.
                     let left = (core.minX * scaleX).rounded()
@@ -289,6 +320,39 @@ final class SuperResolutionEngine {
         guard let image = canvas.makeImage() else { throw ProcessingError.encodingFailed }
         progress(0.96)
         return image
+    }
+
+    /// 把一块推理结果的亮度均值拉回源图同区域，抹掉块与块之间的整体明暗跳变。
+    /// 只动亮度、不动结构，偏移封顶 ±0.14（约 ±36/255），不会把块调脏。
+    private func matchLuminance(_ tile: CGImage, to reference: CGImage) -> CGImage? {
+        guard let tileMean = meanLuminance(tile), let referenceMean = meanLuminance(reference) else {
+            return nil
+        }
+        let delta = max(-0.14, min(0.14, referenceMean - tileMean))
+        guard abs(delta) > 0.004 else { return nil }
+        let extent = CGRect(x: 0, y: 0, width: tile.width, height: tile.height)
+        let adjusted = CIImage(cgImage: tile).applyingFilter("CIColorControls", parameters: [
+            kCIInputBrightnessKey: delta
+        ])
+        return context.createCGImage(adjusted.cropped(to: extent), from: extent)
+    }
+
+    /// 用 `CIAreaAverage` 求整块的平均亮度（0–1）。逐块只渲染 1×1，代价可以忽略。
+    private func meanLuminance(_ image: CGImage) -> Double? {
+        guard image.width > 0, image.height > 0 else { return nil }
+        let ci = CIImage(cgImage: image)
+        let average = ci.applyingFilter("CIAreaAverage", parameters: [
+            kCIInputExtentKey: CIVector(cgRect: ci.extent)
+        ])
+        var pixel = [UInt8](repeating: 0, count: 4)
+        guard context.render(average,
+                             toBitmap: &pixel,
+                             rowBytes: 4,
+                             bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+                             format: .RGBA8,
+                             colorSpace: colorSpace) else { return nil }
+        let luma = (0.299 * Double(pixel[0]) + 0.587 * Double(pixel[1]) + 0.114 * Double(pixel[2])) / 255.0
+        return luma
     }
 
     private func loadModel(_ definition: SuperResolutionModelDefinition) throws -> MLModel {

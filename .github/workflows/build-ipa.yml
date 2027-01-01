@@ -243,14 +243,14 @@ jobs:
         run: |
           set -euo pipefail
           FILES=(artifacts/LumaMoonCamera-iPhone16ProMax.ipa artifacts/SHA256SUMS.txt artifacts/model-report.json)
-          if gh release view v2.8 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload v2.8 "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          if gh release view v2.9 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload v2.9 "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create v2.8 "${FILES[@]}" \
+            gh release create v2.9 "${FILES[@]}" \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
-              --title 'Luma Moon Camera v2.8' \
-              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v2.8 attacks the grain at 30x and above in two passes. Before super resolution the source is median filtered twice, denoised twice at zero sharpness and softened to about 2.9 pixels. After super resolution an edge masked blend swaps flat areas for a blurred copy while contours keep their sharpness, which is exactly where the grain invented by the upscaler used to survive. Sharpening gain and real detail injection for that band drop to 0.5 and 0.28 of the normal values, and the smoothing strength now really follows its slider in settings. A new capture direction switch reads the device pose through the system RotationCoordinator before every shutter press and rotates the photo output to match it, so landscape or upside down shots come out upright instead of always portrait. Photo saving keeps the rewritten saver from 2.7 with its three backoff rounds and full size fallback. Multi-frame fusion stays off by default and super moon keeps its three frames.'
+              --title 'Luma Moon Camera v2.9' \
+              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v2.9 fixes the torn, banded look at 30x and above. Each super resolution tile is now brightness matched back to the same patch of the source, which removes the horizontal color bands that came from independent per tile inference, and neighbouring tiles are cross faded across the overlap band before the crisp core is drawn on top, so seams turn into a short gradient instead of a hard cut. The ultra tele smoothing was pulled back as well: one median pass below the top strength, softening about 1.9 pixels instead of 2.9, and the post super resolution flat area blend uses a smaller radius with a wider feathered contour mask, so details survive while the grain still goes away. Capture direction detection from 2.8 stays: the device pose is read through the system RotationCoordinator before every shutter press so landscape and upside down shots come out upright. Photo saving keeps the rewritten saver with its three backoff rounds and full size fallback. Multi-frame fusion stays off by default and super moon keeps its three frames.'
           fi
-          gh release view v2.8 --repo "$GITHUB_REPOSITORY" --json url,assets
+          gh release view v2.9 --repo "$GITHUB_REPOSITORY" --json url,assets
 
