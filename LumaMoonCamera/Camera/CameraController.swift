@@ -498,10 +498,22 @@ final class CameraController: NSObject, ObservableObject {
         // 只连物理镜头，绝不连虚拟多摄：虚拟设备在 5× 交接点会切传感器，那是 session 级
         // 重配置，拖动时经过就把整机拖死。这里改为三颗镜头池 + 按倍率锁定其中一颗。
         physicalDevices = Self.discoverLenses()
-        let device = physicalDevices[.wide]
-            ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
-            ?? AVCaptureDevice.default(.builtInDualWideCamera, for: .video, position: .back)
-            ?? AVCaptureDevice.default(.builtInUltraWideCamera, for: .video, position: .back)
+        let device: AVCaptureDevice?
+        if tuning.nonlinearZoomEnabled {
+            // 非线性变焦：整机改接虚拟多摄像，镜头交接全交给 AVFoundation。
+            // 这颗设备自己就是"多摄"，所以 0.5×–上限 之间是连续光学+数字的混合推近，不跳。
+            let virtual = Self.discoverVirtualCamera()
+            virtualDevice = virtual
+            device = virtual
+                ?? physicalDevices[.wide]
+                ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
+        } else {
+            // 分段锁镜头：只连物理镜头，虚拟多摄不参与，跨段直接换 input。
+            virtualDevice = nil
+            device = physicalDevices[.wide]
+                ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
+                ?? AVCaptureDevice.default(.builtInUltraWideCamera, for: .video, position: .back)
+        }
         guard let device else {
             DispatchQueue.main.async { self.statusMessage = "未找到可用后置相机" }
             return
@@ -618,6 +630,8 @@ final class CameraController: NSObject, ObservableObject {
     /// 三颗物理镜头（0.5× / 1× / 5×）与当前锁定的那一颗。
     /// 锁定后只改这颗镜头的设备变焦，不换 input、不裁切、不自动切镜头。
     private var physicalDevices: [ZoomLens: AVCaptureDevice] = [:]
+    /// 非线性变焦打开时连的那颗虚拟多摄（triple / dual wide）。关闭时为 nil。
+    private var virtualDevice: AVCaptureDevice?
     private var lockedLens: ZoomLens = .wide
     private var pendingPublishUI = false
     private var currentPreviewScale: CGFloat = 1
@@ -776,6 +790,11 @@ final class CameraController: NSObject, ObservableObject {
     private func setZoomInternal(_ requestedDisplayZoom: CGFloat, publishUI: Bool = true) {
         let requested = clampDisplayZoom(requestedDisplayZoom)
         lastRequestedDisplay = requested
+        if tuning.nonlinearZoomEnabled, let virtual = virtualDevice,
+           videoDeviceInput?.device === virtual {
+            applyVirtualZoom(requested: requested, publishUI: publishUI)
+            return
+        }
         guard physicalDevices.isEmpty == false else { return }
         let lensForRequest: ZoomLens
         switch sessionMode {
@@ -826,7 +845,79 @@ final class CameraController: NSObject, ObservableObject {
         }
     }
 
-    /// 三颗物理镜头的发现结果。虚拟多摄在这里是故意不用的。
+    /// 虚拟多摄：优先三摄（0.5×/1×/5× 一体），退一步双宽（0.5×/1×），再退主摄。
+    static func discoverVirtualCamera() -> AVCaptureDevice? {
+        let types: [AVCaptureDevice.DeviceType] = [.builtInTripleCamera, .builtInDualWideCamera]
+        for type in types {
+            let discovery = AVCaptureDevice.DiscoverySession(deviceTypes: [type], mediaType: .video, position: .back)
+            if let device = discovery.devices.first { return device }
+        }
+        return nil
+    }
+
+    /// 切换非线性变焦：一定会重启会话并重新加载相机设备（虚拟多摄 ↔ 物理三镜头）。
+    func setNonlinearZoom(_ enabled: Bool) {
+        guard tuning.nonlinearZoomEnabled != enabled else { return }
+        tuning.nonlinearZoomEnabled = enabled
+        persistSettings()
+        statusMessage = enabled ? "正在接入虚拟多摄，重新加载相机…" : "正在切回分段镜头，重新加载相机…"
+        let restore = lastRequestedDisplay
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            self.session.stopRunning()
+            if let old = self.videoDeviceInput {
+                self.session.beginConfiguration()
+                self.session.removeInput(old)
+                self.session.commitConfiguration()
+                self.videoDeviceInput = nil
+            }
+            self.physicalDevices = [:]
+            self.virtualDevice = nil
+            self.lockedLens = .wide
+            self.configureSession()
+            self.session.startRunning()
+            self.setZoomInternal(restore)
+            let running = self.session.isRunning
+            DispatchQueue.main.async {
+                self.isSessionRunning = running
+                self.statusMessage = enabled
+                    ? "非线性变焦已开启：镜头平滑交接"
+                    : "已关闭非线性变焦：按倍率锁定单镜头"
+            }
+        }
+    }
+
+    /// 虚拟多摄上的变焦：直接把显示倍率写进这颗设备，镜头交接由系统完成，
+    /// 所以 0.5×→5× 的过渡是连续的（ramp 只是让数字段不抖）。
+    /// 超过设备硬件上限的部分退回软件裁切 + 超分，和分段方案的规则一致。
+    private func applyVirtualZoom(requested: CGFloat, publishUI: Bool) {
+        guard let device = videoDeviceInput?.device else { return }
+        // 虚拟多摄的最小倍率就是 0.5×（超广角），不能按 1× 起算，否则 0.5× 会被抬成主摄。
+        let floor = max(0.1, device.minAvailableVideoZoomFactor)
+        let cap = max(floor, device.maxAvailableVideoZoomFactor)
+        let applied = min(cap, max(floor, requested))
+        applyNativeZoom(applied, on: device, smooth: true)
+        lockedLens = ZoomLens.lens(forDisplay: requested)
+        let extraCrop = max(1, requested / applied)
+        let previewScale = min(12, max(1, extraCrop))
+        DispatchQueue.main.async { self.applyPreviewScale(previewScale) }
+        guard publishUI else { return }
+        let sampling = samplingText(display: requested)
+        let lens = lockedLens
+        DispatchQueue.main.async {
+            if abs(self.displayZoom - requested) > 0.0005 { self.displayZoom = requested }
+            if abs(self.nativeZoom - applied) > 0.01 { self.nativeZoom = applied }
+            if abs(self.extraDigitalCrop - extraCrop) > 0.01 { self.extraDigitalCrop = extraCrop }
+            let desc = "虚拟多摄 \(String(format: "%.1f", requested))×"
+            if self.activeLensDescription != desc { self.activeLensDescription = desc }
+            if self.nativeLensConfirmed != true { self.nativeLensConfirmed = true }
+            if self.samplingLabel != sampling { self.samplingLabel = sampling }
+            if self.samplingIsHighRes { self.samplingIsHighRes = false }
+            self.updateRealtimeSuperResIfNeeded()
+        }
+    }
+
+    /// 三颗物理镜头的发现结果。虚拟多摄只在非线性变焦打开时才用。
     private static func discoverLenses() -> [ZoomLens: AVCaptureDevice] {
         var map: [ZoomLens: AVCaptureDevice] = [:]
         let wanted: [(ZoomLens, AVCaptureDevice.DeviceType)] = [
@@ -928,8 +1019,9 @@ final class CameraController: NSObject, ObservableObject {
         do {
             try device.lockForConfiguration()
             defer { device.unlockForConfiguration() }
-            let cap = max(1, min(device.activeFormat.videoMaxZoomFactor, device.maxAvailableVideoZoomFactor))
-            let floor = max(1, device.minAvailableVideoZoomFactor)
+            let cap = max(0.1, min(device.activeFormat.videoMaxZoomFactor, device.maxAvailableVideoZoomFactor))
+            // 物理镜头最小就是 1×；虚拟多摄可以是 0.5×，按设备自己报的下限走。
+            let floor = max(0.1, device.minAvailableVideoZoomFactor)
             let value = min(cap, max(floor, native))
             if device.isRampingVideoZoom { device.cancelVideoZoomRamp() }
             guard abs(device.videoZoomFactor - value) > 0.0008 else { return }

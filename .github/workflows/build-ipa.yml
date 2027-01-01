@@ -245,21 +245,21 @@ jobs:
           FILES=(artifacts/LumaMoonCamera-iPhone16ProMax.ipa artifacts/SHA256SUMS.txt artifacts/model-report.json)
           # 先建空的 release，再逐个 --clobber 上传：以前把三个文件和 create 放一起，
           # 大文件上传中途重试会撞 "ReleaseAsset.name already exists"（422）直接判负。
-          if ! gh release view v8.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create v8.0 \
+          if ! gh release view v8.1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create v8.1 \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
-              --title 'Luma Moon Camera v8.0' \
-              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v8.0 finalises the zoom interaction. A short tap on the zoom capsule opens the whole half circle wheel and leaves it on screen: slide anywhere on the ring to zoom continuously, or tap a focal number such as 5 or 30 to jump straight to it, with a haptic tick. The wheel stays until the capsule is tapped again, or until empty space inside the ring is tapped, which closes it. A long press on the capsule shows the wheel only while the finger is down; keep holding and slide left or right to change the zoom, and release hides the wheel again. The ring covers 180 to 360 degrees as a complete half circle and is 230 points tall, its mapping uses the angle when the finger is on the arc and horizontal position otherwise, so it never feels stuck, and it takes gesture priority above every preview overlay. Everything from v6.0 and v5.0 stays: non linear zoom and adaptive lens switching are removed, lens selection uses the fixed bands, high zoom has no finishing unsharp mask or low resolution detail injection so no white rims, extreme stabilisation at 30x and above is off by default, realtime super resolution covers the whole viewfinder, and the saved frame follows the way the phone is held.'
+              --title 'Luma Moon Camera v8.1' \
+              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v8.1 brings non linear zoom back as its own switch, default off. With it off the camera keeps connecting only the physical lenses and the bands stay 0.5 to 0.9 ultra wide, 1 to 4.9 main, 5 to 300 telephoto, swapping the input directly at a band change. With it on the session is rebuilt around the virtual multi camera, triple first and dual wide as a fallback, so the whole 0.5 to 300 range moves continuously and the hand over between sensors happens inside AVFoundation instead of a hard cut. Either way toggling the switch stops the session, drops the old input, reloads the camera device and starts again, so the two modes never share a half configured session. The applied zoom is clamped to what the device reports, the 0.5 floor of the virtual device is honoured rather than being pushed up to the main camera, and anything beyond the hardware ceiling falls back to software crop plus super resolution exactly like the segmented path. Everything else stays: the ring keeps its short tap pinned and long press transient behaviour, high zoom has no finishing unsharp mask, extreme stabilisation is off by default, realtime super resolution covers the whole viewfinder, and the saved frame follows the way the phone is held.'
           fi
           for file in "${FILES[@]}"; do
             for attempt in 1 2 3 4; do
-              if gh release upload v8.0 "$file" --repo "$GITHUB_REPOSITORY" --clobber; then
+              if gh release upload v8.1 "$file" --repo "$GITHUB_REPOSITORY" --clobber; then
                 break
               fi
               echo "upload retry $attempt for $file"
               sleep 10
             done
           done
-          gh release view v8.0 --repo "$GITHUB_REPOSITORY" --json url,assets
+          gh release view v8.1 --repo "$GITHUB_REPOSITORY" --json url,assets
 

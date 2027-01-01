@@ -119,6 +119,17 @@ struct CameraSettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
+                Section("变焦") {
+                    Toggle("非线性变焦 · 开＝镜头丝滑交接", isOn: Binding(
+                        get: { camera.tuning.nonlinearZoomEnabled },
+                        set: { camera.setNonlinearZoom($0) }
+                    ))
+                    Text("关闭（默认）：0.5–0.9× 只锁超广角、1–4.9× 只锁主摄、5–300× 只锁长焦，跨段直接换镜头，切换是一下。打开：整台相机改接虚拟多摄像（三摄／双宽），从 0.5× 推到 300× 是连续的，跨镜头没有跳变。每次开或关都会重启会话并重新加载相机设备，画面会黑一下再回来。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
                 Section("拍摄方向") {
                     Toggle("识别拍摄方向 · 自动旋转照片", isOn: $camera.tuning.autoRotatePhotoEnabled)
                     Text("打开后每次按下快门前都会读一次设备的真实姿态（用系统的 RotationCoordinator，带地平线微倾斜补偿）：竖着拿存出来是竖幅，横着拿存出来是横幅，倒着拿也是正的。也就是说横拍的照片打开就是横的宽幅，竖拍的照片就是竖的高幅，而不是一律按竖的存。关掉后恢复原来的固定竖拍行为。")

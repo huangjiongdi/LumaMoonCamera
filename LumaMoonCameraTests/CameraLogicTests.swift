@@ -1018,3 +1018,37 @@ final class ZoomRingHitTests: XCTestCase {
         XCTAssertGreaterThan(ZoomRingMath.arcDistance(location: middle, center: center, radius: radius), 46)
     }
 }
+
+/// v8.1：非线性变焦是独立开关，默认关闭，旧存档读出来也必须是关闭（分段锁镜头）。
+final class NonlinearZoomToggleTests: XCTestCase {
+    func testNonlinearZoomDefaultsOff() {
+        XCTAssertFalse(CaptureTuning().nonlinearZoomEnabled)
+    }
+
+    func testNonlinearZoomRoundTrip() throws {
+        var tuning = CaptureTuning()
+        tuning.nonlinearZoomEnabled = true
+        let decoded = try JSONDecoder().decode(CaptureTuning.self,
+                                               from: JSONEncoder().encode(tuning))
+        XCTAssertTrue(decoded.nonlinearZoomEnabled)
+    }
+
+    func testLegacyArchiveWithoutNonlinearKeyStaysSegmented() throws {
+        let tuning = CaptureTuning()
+        var object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(tuning)) as? [String: Any] ?? [:]
+        object.removeValue(forKey: "nonlinearZoomEnabled")
+        let stripped = try JSONSerialization.data(withJSONObject: object)
+        let decoded = try JSONDecoder().decode(CaptureTuning.self, from: stripped)
+        XCTAssertFalse(decoded.nonlinearZoomEnabled, "旧存档必须回到分段锁镜头")
+    }
+
+    func testSegmentedBandsStayUnchangedWhenNonlinearIsOff() {
+        // 关闭时必须还是原来的三段：0.5–0.9 超广角、1–4.9 主摄、5 以上长焦。
+        XCTAssertEqual(ZoomLens.lens(forDisplay: 0.5), .ultraWide)
+        XCTAssertEqual(ZoomLens.lens(forDisplay: 0.9), .ultraWide)
+        XCTAssertEqual(ZoomLens.lens(forDisplay: 1), .wide)
+        XCTAssertEqual(ZoomLens.lens(forDisplay: 4.9), .wide)
+        XCTAssertEqual(ZoomLens.lens(forDisplay: 5), .tele)
+        XCTAssertEqual(ZoomLens.lens(forDisplay: 300), .tele)
+    }
+}
