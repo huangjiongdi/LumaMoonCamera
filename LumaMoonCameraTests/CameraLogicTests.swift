@@ -752,4 +752,46 @@ final class CameraLogicTests: XCTestCase {
         PhotoBackupStore.latestFilename = nil
         XCTAssertNil(PhotoBackupStore.latestFilename)
     }
+
+    // MARK: - v2.6 · 30× 以上要有"先抹平再超清"的独立开关
+
+    func testUltraTeleSmoothIsOnByDefault() {
+        // 用户明确要求 30× 以上要像 30× 一样把颗粒抹掉：默认必须是开的。
+        XCTAssertTrue(CaptureTuning().ultraTeleSmoothEnabled)
+    }
+
+    func testUltraSmoothAmountStartsStrongAtThirtyAndRisesWithZoom() {
+        let at30 = PhotoProcessor.ultraSmoothAmount(displayZoom: 30, noiseReduction: 0.45)
+        XCTAssertGreaterThanOrEqual(at30, 0.7, "30× 就必须真的把颗粒抹掉，不能只抹一点点")
+        let at100 = PhotoProcessor.ultraSmoothAmount(displayZoom: 100, noiseReduction: 0.45)
+        XCTAssertGreaterThan(at100, at30, "倍率越高越要狠")
+        let at200 = PhotoProcessor.ultraSmoothAmount(displayZoom: 200, noiseReduction: 0.45)
+        XCTAssertGreaterThan(at200, at100)
+        XCTAssertLessThanOrEqual(at200, 1)
+        // 滑条是主控：拉高一定更狠；拉到 0 也不是完全不处理。
+        let soft = PhotoProcessor.ultraSmoothAmount(displayZoom: 60, noiseReduction: 0.2)
+        let strong = PhotoProcessor.ultraSmoothAmount(displayZoom: 60, noiseReduction: 0.9)
+        XCTAssertGreaterThan(strong, soft)
+        XCTAssertGreaterThan(PhotoProcessor.ultraSmoothAmount(displayZoom: 60, noiseReduction: 0), 0.6)
+        // 低于 30× 不该被这条档位影响。
+        XCTAssertEqual(PhotoProcessor.ultraSmoothAmount(displayZoom: 10, noiseReduction: 0.45),
+                       PhotoProcessor.ultraSmoothAmount(displayZoom: 30, noiseReduction: 0.45),
+                       accuracy: 0.0001)
+    }
+
+    func testLegacySettingsWithoutUltraSmoothFieldDecodeWithDefault() throws {
+        // 模拟 v2.5 落盘的设置：没有 ultraTeleSmoothEnabled 这个字段。
+        let legacy = """
+        {"exposureBias":-0.3,"manualExposureEnabled":false,"iso":100,"shutterSeconds":0.008,
+         "whiteBalanceKelvin":5500,"manualWhiteBalanceEnabled":false,"focusPosition":0.85,
+         "manualFocusEnabled":false,"sharpening":0.4,"noiseReduction":0.6,
+         "jpegInsteadOfHEIF":false,"detailLevel":0.55,"effortLevel":0.5,
+         "edgeSharpenLevel":0.7,"highZoomEdgeBoost":true,"sharpDenoiseEnabled":true,
+         "highZoomEISEnabled":true,"multiFrameFusionEnabled":false,"keepAlbumCopyEnabled":true,
+         "realtimeSuperResEnabled":true,"detailMixLevel":0.55}
+        """
+        let decoded = try JSONDecoder().decode(CaptureTuning.self, from: Data(legacy.utf8))
+        XCTAssertTrue(decoded.ultraTeleSmoothEnabled, "老设置升级后默认开启平滑档")
+        XCTAssertEqual(decoded.noiseReduction, 0.6, accuracy: 0.0001)
+    }
 }
