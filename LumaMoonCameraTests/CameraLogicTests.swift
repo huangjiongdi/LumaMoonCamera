@@ -990,3 +990,31 @@ final class ZoomRingMathTests: XCTestCase {
         XCTAssertEqual(fraction, 0.5, accuracy: 0.02, "弧线顶部是行程中点（对数刻度）")
     }
 }
+
+/// v6.2：常驻轮盘要能"点刻度直接跳"，也要能"点空白收起"。
+final class ZoomRingHitTests: XCTestCase {
+    private let center = CGPoint(x: 195, y: 180)
+    private let radius: CGFloat = 150
+    private let stops: [CGFloat] = [0.5, 1, 2, 5, 10, 30, 50, 100, 150, 200]
+
+    func testTappingAStopLabelJumpsToThatStop() throws {
+        let target: CGFloat = 5
+        let fraction = ZoomRingMath.fractionOnArc(value: target, minimum: 0.5, maximum: 200)
+        let degrees = ZoomRingMath.startAngle + Double(fraction) * (ZoomRingMath.endAngle - ZoomRingMath.startAngle)
+        let radians = degrees * Double.pi / 180
+        let point = CGPoint(x: center.x + (radius - 23) * CGFloat(cos(radians)),
+                            y: center.y + (radius - 23) * CGFloat(sin(radians)))
+        let hit = try XCTUnwrap(ZoomRingMath.stopValue(near: point, center: center,
+                                                       stops: stops, radius: radius - 23,
+                                                       tolerance: 26))
+        XCTAssertEqual(hit, target)
+    }
+
+    func testTappingEmptyMiddleIsNotAStopHit() {
+        // 轮盘正中间（离弧线很远）不该命中任何刻度，交给 onDismiss 收起。
+        let middle = CGPoint(x: center.x, y: center.y - 40)
+        XCTAssertNil(ZoomRingMath.stopValue(near: middle, center: center, stops: stops,
+                                            radius: radius - 23, tolerance: 26))
+        XCTAssertGreaterThan(ZoomRingMath.arcDistance(location: middle, center: center, radius: radius), 46)
+    }
+}

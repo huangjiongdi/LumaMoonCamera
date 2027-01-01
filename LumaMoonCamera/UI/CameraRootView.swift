@@ -248,7 +248,10 @@ struct CameraRootView: View {
                         zoomDriver.forceReadout(value)
                     },
                     onDragStateChanged: { _ in },
-                    isInteractive: !zoomHoldActive
+                    isInteractive: !zoomHoldActive,
+                    onDismiss: {
+                        withAnimation(.easeOut(duration: 0.16)) { zoomRingExpanded = false }
+                    }
                 )
                 .frame(height: 190)
                 .frame(maxHeight: .infinity, alignment: .bottom)

@@ -119,6 +119,11 @@ python Scripts/convert_models.py
 brew install xcodegen
 xcodegen generate --spec project.yml
 ```
+## v6.2
+
+- 常驻轮盘点刻度直接跳：原来每个刻度上的 `onTapGesture` 会被父级 `highPriorityGesture` 吃掉，点数字没反应；改成在拖动结束里做屏幕距离命中判定。
+- 常驻轮盘点空白处收起（弧线 46pt 之外算空白），胶囊再点一次也收起。
+
 ## v6.1
 
 - 修轮盘"滑不动"：只用圆心角度映射，手指滑到轮盘上半部分角度跌到 200° 以下被夹成最小值。现在压在弧线上按角度走，离开弧线按横向位置走；轮盘改为手势高优先级并提到所有预览叠层之上。

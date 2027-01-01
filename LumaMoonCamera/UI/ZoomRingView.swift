@@ -16,6 +16,8 @@ struct ZoomRingView: View {
     var onDragStateChanged: (Bool) -> Void = { _ in }
     /// 长按变焦时轮盘只显示、不吃手势。
     var isInteractive = true
+    /// 常驻轮盘被"点空白处"要求收起时回调。
+    var onDismiss: () -> Void = {}
 
 
     @State private var localZoom: CGFloat = 1
@@ -34,18 +36,20 @@ struct ZoomRingView: View {
     var body: some View {
         GeometryReader { geometry in
             let width = min(geometry.size.width, 390)
-            // 圆心贴着下边缘，200°–340° 的半圆完整落在可视区域里，弧形每一段都能拖。
+            // 圆心贴着下边缘，180°–360° 画成一个完整的半圆轮盘，弧形每一段都能拖。
             let center = CGPoint(x: geometry.size.width / 2, y: geometry.size.height - 10)
             let radius = min(width * 0.42, geometry.size.height - 22)
             ZStack {
                 Path { path in
-                    path.addArc(center: center, radius: radius, startAngle: .degrees(200),
-                                endAngle: .degrees(340), clockwise: false)
+                    path.addArc(center: center, radius: radius,
+                                startAngle: .degrees(ZoomRingMath.startAngle),
+                                endAngle: .degrees(ZoomRingMath.endAngle), clockwise: false)
                 }
                 .stroke(Color.white.opacity(0.22), style: StrokeStyle(lineWidth: 12, lineCap: .round))
 
                 Path { path in
-                    path.addArc(center: center, radius: radius, startAngle: .degrees(200),
+                    path.addArc(center: center, radius: radius,
+                                startAngle: .degrees(ZoomRingMath.startAngle),
                                 endAngle: .degrees(angle(for: localZoom)), clockwise: false)
                 }
                 .stroke(Color.yellow, style: StrokeStyle(lineWidth: 3, lineCap: .round))
@@ -59,7 +63,6 @@ struct ZoomRingView: View {
                         .frame(width: 32, height: 22)
                         .background(Circle().fill(Color.black.opacity(isCurrent(stop) ? 0.65 : 0.18)))
                         .position(point)
-                        .onTapGesture { jump(to: stop) }
                 }
 
                 Circle()
@@ -73,7 +76,7 @@ struct ZoomRingView: View {
                     Text(displayZoom(shownZoom))
                         .font(.system(size: 26, weight: .semibold, design: .rounded))
                         .monospacedDigit()
-                    Text(isInteractive ? "滑动轮盘调焦 · 轻点胶囊收起" : (snapToStops ? "原生光学档位" : "连续变焦"))
+                    Text(isInteractive ? "滑弧线或点刻度调焦 · 点空白收起" : (snapToStops ? "原生光学档位" : "连续变焦"))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -93,9 +96,25 @@ struct ZoomRingView: View {
                                                              radius: radius, width: geometry.size.width)
                         update(minimumZoom * pow(maximumZoom / minimumZoom, fraction))
                     }
-                    .onEnded { _ in
-                        if let nearest = nearestStop(to: localZoom),
-                           snapToStops || abs(log(nearest / localZoom)) < 0.07 {
+                    .onEnded { value in
+                        let moved = hypot(value.translation.width, value.translation.height)
+                        if moved < 8 {
+                            // 轻点（没滑动）：点在某个焦距刻度上就直接跳过去，
+                            // 点在轮盘空白处就把常驻轮盘收起。
+                            if let stop = ZoomRingMath.stopValue(near: value.location,
+                                                                 center: center,
+                                                                 stops: stops,
+                                                                 radius: radius - 23,
+                                                                 tolerance: 26) {
+                                jump(to: stop)
+                                onCommit(localZoom)
+                            } else if ZoomRingMath.arcDistance(location: value.location,
+                                                               center: center,
+                                                               radius: radius) > 46 {
+                                onDismiss()
+                            }
+                        } else if let nearest = nearestStop(to: localZoom),
+                                  snapToStops || abs(log(nearest / localZoom)) < 0.07 {
                             update(nearest)
                         }
                         lastTick = nil
@@ -105,7 +124,7 @@ struct ZoomRingView: View {
                     }
             )
         }
-        .frame(height: 190)
+        .frame(height: ZoomRingMath.height)
         .onAppear { localZoom = min(maximumZoom, max(minimumZoom, initialZoom)) }
 
         .accessibilityLabel("变焦环")
@@ -130,7 +149,7 @@ struct ZoomRingView: View {
 
     private func angle(for value: CGFloat) -> Double {
         let clamped = min(maximumZoom, max(minimumZoom, value))
-        return 200 + Double(log(clamped / minimumZoom) / log(maximumZoom / minimumZoom)) * 140
+        return ZoomRingMath.angle(fraction: Double(log(clamped / minimumZoom) / log(maximumZoom / minimumZoom)))
     }
 
     private func point(for value: CGFloat, center: CGPoint, radius: CGFloat) -> CGPoint {
@@ -159,12 +178,54 @@ struct ZoomRingView: View {
 
 /// 轮盘手势的纯几何部分，抽出来便于单测：手指位置 → 0…1 的倍率行程。
 enum ZoomRingMath {
-    static let startAngle: Double = 200
-    static let endAngle: Double = 340
+    /// 轮盘画成完整的半圆：180°（左端，最小倍率）到 360°（右端，最大倍率）。
+    static let startAngle: Double = 180
+    static let endAngle: Double = 360
+    /// 轮盘高度：比上一版高 40pt，半圆完整落在可视区域里。
+    static let height: CGFloat = 230
+
+    static func angle(fraction: Double) -> Double {
+        startAngle + min(1, max(0, fraction)) * (endAngle - startAngle)
+    }
 
     /// 手指压在弧线上时按角度走；离开弧线（弧内或弧外）按横向位置走。
     /// 圆心在屏幕下边缘，滑到轮盘上半部分时角度会跌到 200° 以下被夹成最小值——
     /// 以前就是这里让轮盘看起来"滑不动"。
+    /// 点到弧线的最近距离，用来区分"点刻度"和"点空白"。
+    static func arcDistance(location: CGPoint, center: CGPoint, radius: CGFloat) -> CGFloat {
+        let distance = hypot(location.x - center.x, location.y - center.y)
+        return abs(distance - radius)
+    }
+
+    /// 轻点落在哪个焦距刻度上（按屏幕距离判定，而不是靠子视图自己的点击手势——
+    /// 父级的 highPriorityGesture 会先吃掉这些点击）。
+    static func stopValue(near location: CGPoint, center: CGPoint,
+                          stops: [CGFloat], radius: CGFloat, tolerance: CGFloat) -> CGFloat? {
+        var best: (value: CGFloat, distance: CGFloat)?
+        for stop in stops {
+            let clamped = max(0.0001, stop)
+            let fraction = fractionOnArc(value: clamped, minimum: stops.first ?? 0.5,
+                                         maximum: stops.last ?? 200)
+            let degrees = startAngle + Double(fraction) * (endAngle - startAngle)
+            let radians = degrees * Double.pi / 180
+            let point = CGPoint(x: center.x + radius * CGFloat(cos(radians)),
+                                y: center.y + radius * CGFloat(sin(radians)))
+            let distance = hypot(location.x - point.x, location.y - point.y)
+            if distance <= tolerance, best == nil || distance < best!.distance {
+                best = (clamped, distance)
+            }
+        }
+        return best?.value
+    }
+
+    /// 单个倍率在弧线上的位置比例（对数刻度），和视图里的 angle(for:) 同一套算法。
+    static func fractionOnArc(value: CGFloat, minimum: CGFloat, maximum: CGFloat) -> CGFloat {
+        let clamped = min(maximum, max(minimum, value))
+        let span = log(maximum / minimum)
+        guard span > 0 else { return 0 }
+        return CGFloat(log(clamped / minimum) / span)
+    }
+
     static func fraction(location: CGPoint, center: CGPoint, radius: CGFloat, width: CGFloat) -> CGFloat {
         let dx = location.x - center.x
         let dy = location.y - center.y
