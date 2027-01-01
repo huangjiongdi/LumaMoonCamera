@@ -245,21 +245,21 @@ jobs:
           FILES=(artifacts/LumaMoonCamera-iPhone16ProMax.ipa artifacts/SHA256SUMS.txt artifacts/model-report.json)
           # 先建空的 release，再逐个 --clobber 上传：以前把三个文件和 create 放一起，
           # 大文件上传中途重试会撞 "ReleaseAsset.name already exists"（422）直接判负。
-          if ! gh release view v11.4 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create v11.4 \
+          if ! gh release view v12.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create v12.0 \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
-              --title 'Luma Moon Camera v11.4' \
-              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v11.4 changes three things. One, the physical lens now switches while the zoom wheel is still being dragged. The old path kept the current lens as long as its digital zoom could still cover the target factor, and it ran with publishUI false for the whole drag, so the lens only moved after the finger was lifted. That guard is gone and the lens handoff is now decided only by the hysteresis: a candidate lens is accepted after holding for 50 milliseconds, and a 120 millisecond cooldown follows each switch so sweeping quickly across a boundary does not thrash the session. Two, the super moon disc no longer fills the frame: the full disc is drawn at 70 percent of the short edge instead of 92 percent, so the moon hangs on a black field with black around it. Three, moon mode super resolution is capped at two times the source long edge instead of being pulled up to the selected pixel tier. The cap is judged on edge length, not area, so the 48 megapixel tier lands at roughly 6000 pixels on the long edge and the 100 megapixel tier is pulled down to 64. Moon frames are decoded at 4032 pixels so the 48 megapixel tier still has real headroom. The moon surface remains a synthetic library texture, not sensor data, and EXIF records moonRelief=library-full-disc-synthesis-not-sensor-data with moonBackdrop=black.'
+              --title 'Luma Moon Camera v12.0' \
+              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v12.0 changes six things. One, the lens now switches while you drag the zoom wheel instead of waiting for your finger to lift: the candidate hold was cut to 50 ms and the cooldown to 120 ms, so the physical camera follows the wheel in real time. Two, the moon disc is drawn at 70 percent of the short edge instead of filling the frame, and moon super resolution is hard capped at 2x edge length in the engine, so the finished moon is no longer stretched. Three, there is a new generation mode setting. Detected looks for a round light source, draws the moon at that source real centre and radius, and validates the placement with an alignment score computed from inner disc versus surrounding ring luminance; if the score is below threshold it automatically retries twice (second frame, then a contrast boosted frame) and only falls back to a centred disc when both retries miss. Direct always renders one centred full moon without looking for a source. Four, an optional per shot white balance jitter adds a minus ten to plus ten offset to the whole disc, warm or cool, never a local colour cast. Five, an optional random clarity factor picks 75 to 200 percent of the built in master each shot: below 100 the master is box softened, above 100 unsharp and contrast are pushed, and the finished sharpen strength scales with it. With the switch off it is fixed at 200 percent. Six, decorative icons were removed from the interface. Both random switches default to off. The moon texture is a synthetic library master, not sensor data, and the EXIF fields moonRelief, moonGen, moonPlacedAtSource, moonAlignScore, moonAttempts, moonWB and moonClarityScale record exactly what happened.'
           fi
           for file in "${FILES[@]}"; do
             for attempt in 1 2 3 4; do
-              if gh release upload v11.4 "$file" --repo "$GITHUB_REPOSITORY" --clobber; then
+              if gh release upload v12.0 "$file" --repo "$GITHUB_REPOSITORY" --clobber; then
                 break
               fi
               echo "upload retry $attempt for $file"
               sleep 10
             done
           done
-          gh release view v11.4 --repo "$GITHUB_REPOSITORY" --json url,assets
+          gh release view v12.0 --repo "$GITHUB_REPOSITORY" --json url,assets
 

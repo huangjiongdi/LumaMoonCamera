@@ -17,6 +17,14 @@ struct MoonProcessingResult {
     /// True when the crater / maria relief was synthesised procedurally. It is an effect, not a
     /// record of the sensor, and every output path labels it as such.
     let textureSynthesized: Bool
+    /// 这一张用的生成方式（识别后按光源位置摆放 / 直接居中）。
+    let generationMode: MoonGenerationMode
+    /// 为对准光源实际尝试了几次识别（首次 + 最多两次重来）。
+    let discAttempts: Int
+    /// 月盘是否真的落在识别到的光源位置（false 表示退成了居中构图）。
+    let placedAtLightSource: Bool
+    /// 对齐评分（圆内比环外亮多少，0…1），用于回查这一次有没有对准。
+    let alignmentScore: Double
 }
 
 /// Fuses the three moon frames, registers them on the round light source, and (optionally) lays a
@@ -29,7 +37,10 @@ final class MoonProcessor {
                  priority: MoonPhasePriority = .captured,
                  calendar: MoonPhaseState = MoonPhaseMath.calendarState(),
                  synthesizeTexture: Bool = true,
-                 clarity: MoonClarity = .ultra) -> MoonProcessingResult? {
+                 clarity: MoonClarity = .ultra,
+                 generationMode: MoonGenerationMode = .detected,
+                 whiteBalanceShift: Double = 0,
+                 clarityScale: Double = 2.0) -> MoonProcessingResult? {
         guard let originalBase = images.first else { return nil }
         // Three full-resolution captures plus aligned copies can exceed the per-app memory limit.
         // Align and fuse at a bounded working size; the selected SR pipeline runs afterwards.
@@ -99,37 +110,59 @@ final class MoonProcessor {
         // 都会从月盘边缘和月海暗部透出来，用户看到的就是"有色差、不是一整轮月亮"。
         // 现在直接新建纯黑画布，原图像素一个都不参与，识别到的圆盘只用来记 EXIF；
         // 拟合不到圆心也照样出月亮——对着圆灯、圆盘灯、天花板灯都能拍出月亮。
-        let detected = disc ?? detectDisc(in: fused)
+        // v12.0：识别后生成 = 月亮摆到原图真实光源的位置；直接生成 = 居中摆一轮。
+        //
+        // 对齐校验：把圆盘圆心/半径当假设，量"圆内比环外亮多少"。分数不够就说明这次没对准
+        // （光源被切掉、两个光源粘在一起、画面整体过曝），按用户要求自动重来两次——
+        // 依次拿第二帧、对比提升后的帧再识别，取分数最高的一次；两次重来仍不达标才退成居中。
+        let resolved = resolveDisc(frames: prepared, fused: fused, mode: generationMode)
+        let placed = resolved != nil
+        let detected = resolved?.disc ?? disc
         disc = detected
 
         if synthesizeTexture,
            let black = MoonPhaseRenderer.renderFullDisc(width: fused.width, height: fused.height,
-                                                        clarity: clarity) {
-            let finished = sharpenMoonSurface(black, clarity: clarity) ?? black
-            return MoonProcessingResult(image: finished, moonDetected: detected != nil,
+                                                        clarity: clarity,
+                                                        center: resolved?.disc.center,
+                                                        radius: resolved?.disc.radius,
+                                                        whiteBalanceShift: whiteBalanceShift,
+                                                        clarityScale: clarityScale) {
+            let finished = sharpenMoonSurface(black, clarity: clarity, clarityScale: clarityScale) ?? black
+            return MoonProcessingResult(image: finished, moonDetected: resolved != nil || disc != nil,
                                         framesFused: fusedCount, phase: phase,
                                         textureKind: "library-full-disc",
-                                        discRegistered: discRegistered, textureSynthesized: true)
+                                        discRegistered: discRegistered, textureSynthesized: true,
+                                        generationMode: generationMode,
+                                        discAttempts: resolved?.attempts ?? 0,
+                                        placedAtLightSource: placed,
+                                        alignmentScore: resolved?.score ?? 0)
         }
 
-        return MoonProcessingResult(image: fused, moonDetected: detected != nil, framesFused: fusedCount,
+        return MoonProcessingResult(image: fused, moonDetected: resolved != nil, framesFused: fusedCount,
                                     phase: phase, textureKind: textureKind,
                                     discRegistered: discRegistered,
-                                    textureSynthesized: textureKind != "none")
+                                    textureSynthesized: textureKind != "none",
+                                    generationMode: generationMode,
+                                    discAttempts: resolved?.attempts ?? 0,
+                                    placedAtLightSource: placed,
+                                    alignmentScore: resolved?.score ?? 0)
     }
 
     /// 月面专用锐化：两级 unsharp（大半径立月海边界、小半径立环形山壁），
     /// 再做一次局部对比。v11.2 从单级 1.8/0.55 加到"2.4/0.60 + 1.2/0.45 + 对比 1.14"，
     /// 因为月盘现在是纯贴图、源画面细节被完全替换，锐化是唯一能把环形山"抠"出来的手段。
     /// 不碰饱和度（月盘已经统一成中性灰），也不会在圆盘边缘留白圈——只对圆盘内部生效。
-    private func sharpenMoonSurface(_ image: CGImage, clarity: MoonClarity) -> CGImage? {
+    private func sharpenMoonSurface(_ image: CGImage, clarity: MoonClarity, clarityScale: Double = 2.0) -> CGImage? {
         // 两档不是同一个参数只改个名字：标准档的母版本身更柔，锐化必须收着，否则颗粒被翻出来；
         // 超高清档母版细节更密，可以压更狠的两级 unsharp，环形山壁才"抠"得出来。
-        let firstRadius: Double = clarity == .ultra ? 2.4 : 1.9
-        let firstIntensity: Double = clarity == .ultra ? 0.60 : 0.42
+        // clarityScale（0.75…2.0）直接缩放锐化强度：压画质时几乎不锐（甚至带一点柔化），
+        // 提画质时把两级 unsharp 与对比一起拉高。"随机清晰度"就是靠这一步真实生效的。
+        let effort = max(0.5, min(2.0, clarityScale)) / 2.0
+        let firstRadius: Double = (clarity == .ultra ? 2.4 : 1.9) * (0.85 + 0.15 * effort)
+        let firstIntensity: Double = (clarity == .ultra ? 0.60 : 0.42) * (0.25 + 0.85 * effort)
         let secondRadius: Double = clarity == .ultra ? 1.2 : 1.0
-        let secondIntensity: Double = clarity == .ultra ? 0.45 : 0.30
-        let contrast: Double = clarity == .ultra ? 1.16 : 1.08
+        let secondIntensity: Double = (clarity == .ultra ? 0.45 : 0.30) * (0.20 + 0.90 * effort)
+        let contrast: Double = 1.0 + ((clarity == .ultra ? 0.16 : 0.08) * (0.2 + 0.9 * effort))
         var ci = CIImage(cgImage: image)
         ci = ci.applyingFilter("CIUnsharpMask", parameters: [
             kCIInputRadiusKey: firstRadius,
@@ -207,6 +240,75 @@ final class MoonProcessor {
             kCIInputAspectRatioKey: 1
         ])
         return context.createCGImage(scaled, from: CGRect(x: 0, y: 0, width: width, height: height), format: .RGBA8, colorSpace: colorSpace)
+    }
+
+    /// 解析"月亮该摆在哪"：识别后生成才走这条，direct 直接返回 nil（居中构图）。
+    ///
+    /// 用户要求「判定一下有没有跟原图对齐，如果没有就重来，自动重来两次」，所以这里最多试三次：
+    /// 第一帧 → 第二帧 → 对比提升后的融合帧。任一次的对齐评分一达标就停，省掉多余的重来。
+    private func resolveDisc(frames: [CGImage], fused: CGImage,
+                             mode: MoonGenerationMode) -> (disc: MoonDisc, score: Double, attempts: Int)? {
+        guard mode == .detected else { return nil }
+        var sources: [CGImage] = Array(frames.prefix(2))
+        if let boosted = boosted(fused) { sources.append(boosted) }
+        var attempts = 0
+        var best: (disc: MoonDisc, score: Double)?
+        for image in sources {
+            attempts += 1
+            guard let disc = detectDisc(in: image) else { continue }
+            let score = alignmentScore(of: disc, in: image)
+            if score > (best?.score ?? 0) { best = (disc, score) }
+            // 0.16 是"圆内比环外亮 16%"：真实的月亮/灯轻松过线，糊成一团或两个光源粘连过不了。
+            if score >= 0.16 { break }
+        }
+        guard let best, best.score >= 0.12 else { return nil }
+        return (best.disc, best.score, attempts)
+    }
+
+    /// 把圆盘当假设，量"圆内比环外亮多少"（归一化到 0…1）。这就是"和原图对齐"的可量化版本。
+    private func alignmentScore(of disc: MoonDisc, in image: CGImage) -> Double {
+        let size = 128
+        guard let bitmap = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8,
+                                     bytesPerRow: size * 4, space: colorSpace,
+                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return 0 }
+        bitmap.interpolationQuality = .low
+        bitmap.draw(image, in: CGRect(x: 0, y: 0, width: size, height: size))
+        guard let data = bitmap.data else { return 0 }
+        let pixels = data.bindMemory(to: UInt8.self, capacity: size * size * 4)
+        let scale = CGFloat(size) / CGFloat(max(image.width, image.height))
+        let cx = disc.center.x * scale
+        // 位图原点在左下，图像坐标原点在左上。
+        let cy = CGFloat(size) - disc.center.y * scale
+        let r = max(1.5, disc.radius * scale)
+        var inner = 0.0, innerCount = 0.0
+        var outer = 0.0, outerCount = 0.0
+        for y in 0..<size {
+            let dy = CGFloat(y) + 0.5 - cy
+            for x in 0..<size {
+                let dx = CGFloat(x) + 0.5 - cx
+                let distance = (dx * dx + dy * dy).squareRoot() / r
+                let inside = distance <= 0.75
+                let ring = distance >= 1.10 && distance <= 1.45
+                guard inside || ring else { continue }
+                let o = (y * size + x) * 4
+                let luminance = 0.2126 * Double(pixels[o]) + 0.7152 * Double(pixels[o + 1]) + 0.0722 * Double(pixels[o + 2])
+                if inside { inner += luminance; innerCount += 1 } else { outer += luminance; outerCount += 1 }
+            }
+        }
+        guard innerCount > 8, outerCount > 8 else { return 0 }
+        let innerMean = inner / innerCount
+        let outerMean = outer / outerCount
+        return max(0, min(1, (innerMean - outerMean) / 255.0))
+    }
+
+    /// 对比提升一档再识别：暗光里的圆灯、被薄云压过的月亮，原始对比下边界容易断。
+    private func boosted(_ image: CGImage) -> CGImage? {
+        let ci = CIImage(cgImage: image).applyingFilter("CIColorControls", parameters: [
+            kCIInputContrastKey: 1.40,
+            kCIInputBrightnessKey: 0.02,
+            kCIInputSaturationKey: 1.0
+        ])
+        return context.createCGImage(ci, from: ci.extent, format: .RGBA8, colorSpace: colorSpace)
     }
 
     /// Finds the round light source and fits its circle. The fit uses the blob boundary, which gives

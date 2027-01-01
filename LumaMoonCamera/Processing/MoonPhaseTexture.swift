@@ -160,22 +160,32 @@ enum MoonPhaseRenderer {
         return true
     }
 
-    /// 纯黑底 + 一整轮满月：v11.3 超级月亮的成片合成。
+    /// 纯黑底 + 一整轮满月：超级月亮的成片合成。
     ///
-    /// 用户的要求是「拍摄圆形光源直接变成月亮贴图，纯黑背景覆盖原图，再在黑色背景上放月亮照片」。
+    /// 用户的要求是「拍摄圆形光源直接变成月亮贴图，纯黑背景覆盖原图，再在黑色背景上放月亮照片」，
+    /// 并且 v12.0 追加「月亮要放在原图真实光源的位置，哪里有光源放哪」。
     /// 所以这里不再把贴图混进原画面（那会留下路灯的高光溢出、天空的渐变和传感器偏色），
-    /// 而是**新建一张纯黑画布**，只在正中画一轮直径 = 短边 × `diameterRatio` 的满月：
-    /// 原图像素一个都不参与，月亮就是一个颜色、一整轮、背景纯黑。
+    /// 而是**新建一张纯黑画布**，只在指定位置画一轮满月：原图像素一个都不参与。
     ///
     /// - Parameters:
-    ///   - diameterRatio: 月盘直径占画面短边的比例。v11.4 从 0.92 收到 0.70——
-    ///   用户实测原尺寸"拉太满"，一整轮月亮顶到画幅边缘；70% 才是"一轮月亮悬在黑底上"的构图。
-    ///   - strength: 贴图在月盘内的覆盖强度，默认 0.99（留 1% 防止边缘出现硬切口）。
+    ///   - center: 月盘中心（图像坐标，原点左上）。传 nil 就是居中构图。
+    ///   - radius: 月盘半径（像素）。传 nil 就按 `diameterRatio × 短边 / 2` 算。
+    ///   - diameterRatio: 居中时的月盘直径占画面短边的比例（v11.4 从 0.92 收到 0.70）。
+    ///   - strength: 贴图在月盘内的覆盖强度，默认 0.99。
+    ///   - whiteBalanceShift: 整盘统一的白平衡偏移（Kelvin 语义，-10 偏冷 … +10 偏暖）。
+    ///     它是"整轮月亮一起偏色"，不是局部色差——月盘内部依然单一色温。
+    ///   - clarityScale: 相对母版原清晰度的倍率（0.75…2.0）。
+    ///     小于 1 先把母版做盒式软化（压画质），大于 1 做 unsharp（提画质）。
+    ///     母版本身只有 1024，"2.0" 是锐化+对比带来的观感提升，不是真的多出像素。
     static func renderFullDisc(width: Int,
                                height: Int,
                                clarity: MoonClarity,
+                               center: CGPoint? = nil,
+                               radius requestedRadius: CGFloat? = nil,
                                diameterRatio: Double = 0.70,
-                               strength: Double = 0.99) -> CGImage? {
+                               strength: Double = 0.99,
+                               whiteBalanceShift: Double = 0,
+                               clarityScale: Double = 2.0) -> CGImage? {
         guard width > 16, height > 16,
               let space = CGColorSpace(name: CGColorSpace.sRGB),
               let texture = MoonPhaseLibrary.disc(clarity: clarity),
@@ -190,15 +200,24 @@ enum MoonPhaseRenderer {
         guard let data = context.data else { return nil }
 
         let side = Double(min(width, height))
-        let radius = side * max(0.2, min(1.0, diameterRatio)) / 2
-        let cx = Double(width) / 2
-        let cy = Double(height) / 2
+        let fallbackRadius = side * max(0.2, min(1.0, diameterRatio)) / 2
+        var radius = requestedRadius.map { Double($0) } ?? fallbackRadius
+        radius = max(side * 0.06, min(side * 0.62, radius))
+        var cx = Double(width) / 2
+        var cy = Double(height) / 2
+        if let center {
+            // 光源靠边时把月盘拉回画内，避免月亮被切掉一半。
+            cx = min(Double(width) - radius * 1.02, max(radius * 1.02, Double(center.x)))
+            cy = min(Double(height) - radius * 1.02, max(radius * 1.02, Double(center.y)))
+        }
         let feather = max(1.2, radius * 0.018)
         let window = clarity.contrastWindow
-        let texturePixels = texture.pixels
         let textureSize = texture.size
+        let texturePixels = adjustedTexture(pixels: texture.pixels, size: textureSize, clarityScale: clarityScale)
         let clampedStrength = max(0, min(1, strength))
         let pixels = data.bindMemory(to: UInt8.self, capacity: width * height * 4)
+        // 白平衡：±10 的 Kelvin 语义换成 RGB 增益。暖 → 抬红压蓝，冷 → 反过来。
+        let wb = max(-10, min(10, whiteBalanceShift)) / 250.0
 
         let xStart = max(0, Int(cx - radius - feather) - 1)
         let xEnd = min(width, Int(cx + radius + feather) + 2)
@@ -213,7 +232,7 @@ enum MoonPhaseRenderer {
                 guard r2 < 1.0 else { continue }
                 let distance = r2.squareRoot()
                 // 边缘按距离线性淡出到 0：贴图本身是硬圆边，这里补一层羽化，
-                // 否则 48MP 画布上会出现锯齿状的月盘轮廓。
+                // 否则高像素画布上会出现锯齿状的月盘轮廓。
                 let mask = min(1, max(0, (1 - distance) * radius / feather))
                 guard mask > 0.01 else { continue }
 
@@ -222,7 +241,6 @@ enum MoonPhaseRenderer {
                 let tx = min(textureSize - 1, max(0, Int(u * Double(textureSize))))
                 let ty = min(textureSize - 1, max(0, Int(v * Double(textureSize))))
                 let texIndex = (ty * textureSize + tx) * 4
-                // 三通道取平均 → 灰度：母版若有轻微偏色，成片里也不会出现色块。
                 let texValue = (Double(texturePixels[texIndex])
                                 + Double(texturePixels[texIndex + 1])
                                 + Double(texturePixels[texIndex + 2])) / (3.0 * 255.0)
@@ -235,14 +253,76 @@ enum MoonPhaseRenderer {
                 // 边缘减光：真实满月边界的亮度本来就低于中心，保留这一点才不像贴纸。
                 let limb = 0.86 + 0.14 * (1 - r2).squareRoot()
                 let target = (26 + 229 * relief * limb) * gate
-                let value = clampByte(target * mask * clampedStrength)
+                let alpha = mask * clampedStrength
+                let value = target * alpha
                 let index = (y * width + x) * 4
-                pixels[index] = value
-                pixels[index + 1] = value
-                pixels[index + 2] = value
+                if abs(wb) < 0.0005 {
+                    let byte = clampByte(value)
+                    pixels[index] = byte
+                    pixels[index + 1] = byte
+                    pixels[index + 2] = byte
+                } else {
+                    // 整盘一起偏色：红蓝各乘一个互补增益，绿不动，保持月面亮度的中性。
+                    pixels[index] = clampByte(value * (1 + wb))
+                    pixels[index + 1] = clampByte(value)
+                    pixels[index + 2] = clampByte(value * (1 - wb))
+                }
             }
         }
         return context.makeImage()
+    }
+
+    /// 按"清晰度倍率"预处理母版：小于 1 做盒式软化（压画质），大于 1 做 unsharp（提画质）。
+    ///
+    /// 只处理 1024² 的母版一次，成片循环里仍然是纯数组读取，不会拖慢高像素合成。
+    private static func adjustedTexture(pixels: [UInt8], size: Int, clarityScale: Double) -> [UInt8] {
+        let scale = max(0.5, min(2.0, clarityScale))
+        guard abs(scale - 1) > 0.02 else { return pixels }
+        var gray = [Double](repeating: 0, count: size * size)
+        for i in 0..<(size * size) {
+            let o = i * 4
+            gray[i] = (Double(pixels[o]) + Double(pixels[o + 1]) + Double(pixels[o + 2])) / 3.0
+        }
+        // 3×3 盒式模糊一次：软化与 unsharp 都用它当低频参考。
+        var blurred = [Double](repeating: 0, count: size * size)
+        for y in 0..<size {
+            for x in 0..<size {
+                var sum = 0.0
+                var count = 0.0
+                for dy in -1...1 {
+                    let ny = min(size - 1, max(0, y + dy))
+                    for dx in -1...1 {
+                        let nx = min(size - 1, max(0, x + dx))
+                        sum += gray[ny * size + nx]
+                        count += 1
+                    }
+                }
+                blurred[y * size + x] = sum / count
+            }
+        }
+        let gain = scale > 1 ? min(1.4, (scale - 1) * 0.9) : 0
+        var result = pixels
+        for y in 0..<size {
+            for x in 0..<size {
+                let i = y * size + x
+                var value = gray[i]
+                if scale < 1 {
+                    // 直接取低频 = 变糊（压画质）；越接近 0.75 越糊。
+                    value = blurred[i]
+                } else {
+                    // unsharp：原值 + 增益 ×(原值 − 低频)（提画质）。
+                    value = gray[i] + (gray[i] - blurred[i]) * gain
+                }
+                let byte = UInt8(max(0, min(255, value.rounded())))
+                let o = i * 4
+                // 保留原 alpha（贴图圆外的 0 必须保住，否则会露出灰角）。
+                result[o] = byte
+                result[o + 1] = byte
+                result[o + 2] = byte
+                result[o + 3] = pixels[o + 3]
+            }
+        }
+        return result
     }
 
     private static func clampByte(_ value: Double) -> UInt8 {

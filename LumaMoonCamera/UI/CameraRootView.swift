@@ -223,11 +223,9 @@ struct CameraRootView: View {
             if camera.mode != .moon, camera.displayZoom >= CameraController.realtimeSuperResZoomThreshold {
                 VStack(spacing: 4) {
                     Button { camera.toggleRealtimeSuperRes() } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: camera.tuning.realtimeSuperResEnabled ? "sparkles" : "slash.circle")
-                            Text(camera.tuning.realtimeSuperResEnabled ? "AI 超清望远 已开" : "AI 超清望远 已关")
-                                .font(.caption.weight(.semibold))
-                        }
+                        // v12.0：不再配任何图标（用户要求"移除软件的图标"），只留文字状态。
+                        Text(camera.tuning.realtimeSuperResEnabled ? "AI 超清望远 已开" : "AI 超清望远 已关")
+                            .font(.caption.weight(.semibold))
                         .padding(.horizontal, 11)
                         .padding(.vertical, 6)
                         .background(Capsule().fill(camera.tuning.realtimeSuperResEnabled

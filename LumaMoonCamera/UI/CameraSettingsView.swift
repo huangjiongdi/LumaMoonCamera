@@ -280,6 +280,29 @@ struct CameraSettingsView: View {
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+                        Picker("生成方式", selection: Binding(
+                            get: { camera.tuning.moonGenerationMode },
+                            set: { camera.tuning.moonGenerationMode = $0 }
+                        )) {
+                            ForEach(MoonGenerationMode.allCases) { mode in
+                                Text(mode.title).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        Text("识别后生成：先在原图里找圆形光源，把月亮画在光源真实位置（圆心和半径都照原图），并按对齐分校验——没对准就自动重来两次，两次都不齐才退成居中。直接生成：不找光源，直接出一幅居中的黑底满月。当前：\(camera.tuning.moonGenerationMode.title)——\(camera.tuning.moonGenerationMode.detail)。")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Toggle("每次随机白平衡 ±10", isOn: $camera.tuning.moonRandomWhiteBalance)
+                        Text("打开后每次拍摄给整轮月亮一个 −10…+10 的色温偏移：负值偏冷（偏蓝）、正值偏暖（偏黄）。整盘一起偏，不会出现局部色差。关掉就是中性灰白。")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Toggle("随机清晰度（母版的 75%–200%）", isOn: $camera.tuning.moonRandomClarity)
+                        Text("打开后每次成片的清晰度在母版 75%–200% 之间随机：低于 100% 先把母版做盒式软化（压画质），高于 100% 用 unsharp 加强细节与对比（提画质），锐化强度也跟着这一档缩放。关掉就是固定 200%。母版本身只有 1024，200% 是锐化与对比换来的观感，不是真多出像素。")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
 

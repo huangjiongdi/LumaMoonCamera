@@ -277,6 +277,32 @@ struct SuperResolutionModelDefinition: Identifiable, Hashable {
     static let superPixelDefault = superPixelModels.first { $0.baseID == "RealESRGAN_Compact" } ?? superPixelModels[0]
 }
 
+/// 月亮的生成方式。
+///
+/// - `detected`：先找圆形光源，找到了就**把月亮画在光源真实位置上**（圆心 = 拟合圆心、直径 = 2×半径），
+///   找不到清晰圆边时退回居中构图，不会不出图；
+/// - `direct`：不看光源，直接按居中构图出一幅（黑底 + 一轮满月）。
+///
+/// 两种方式都不使用原图像素，区别只在"月亮放在哪里"。
+enum MoonGenerationMode: String, CaseIterable, Identifiable, Codable {
+    case detected
+    case direct
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .detected: return "识别后生成"
+        case .direct: return "直接生成"
+        }
+    }
+    var detail: String {
+        switch self {
+        case .detected: return "先找圆形光源，按它真实的圆心与半径把月亮画在光源位置；找不到就居中"
+        case .direct: return "不找光源，直接出一幅居中的黑底满月"
+        }
+    }
+}
+
 /// 月亮清晰度：两档各用一张内置月面母版，不是同一张图改个滑杆。
 ///
 /// - `standard`：柔和、接近肉眼/小口径望远镜的观感，手持随手拍最自然；
@@ -473,6 +499,13 @@ struct CaptureTuning: Equatable, Codable {
     var stabilizationLevel: StabilizationLevel = .medium
     /// 月亮清晰度（标准 / 超高清），各用一张内置月面母版。
     var moonClarity: MoonClarity = .ultra
+    /// 月亮生成方式：识别后按光源位置生成 / 直接居中生成。
+    var moonGenerationMode: MoonGenerationMode = .detected
+    /// 每次拍月亮随机一个 ±10 的白平衡偏移（整盘统一偏暖或偏冷，不是局部色差）。
+    var moonRandomWhiteBalance: Bool = false
+    /// 随机清晰度：打开后每次成片的清晰度在母版的 75%–200% 之间随机；
+    /// 关掉就是固定 200%（母版原清晰度 + 满额锐化）。压画质靠软化母版，提画质靠加强锐化与对比。
+    var moonRandomClarity: Bool = false
 
     /// 全默认参数 init：既能写 `CaptureTuning()`，也能按名字挑几项覆盖（预览、图库回处理、测试都在用）。
     init(exposureBias: Float = -0.3,
@@ -505,7 +538,10 @@ struct CaptureTuning: Equatable, Codable {
          detailMixLevel: Double = 0.55,
          moonPhasePriority: MoonPhasePriority = .captured,
          stabilizationLevel: StabilizationLevel = .medium,
-         moonClarity: MoonClarity = .ultra) {
+         moonClarity: MoonClarity = .ultra,
+         moonGenerationMode: MoonGenerationMode = .detected,
+         moonRandomWhiteBalance: Bool = false,
+         moonRandomClarity: Bool = false) {
         self.exposureBias = exposureBias
         self.manualExposureEnabled = manualExposureEnabled
         self.iso = iso
@@ -537,6 +573,9 @@ struct CaptureTuning: Equatable, Codable {
         self.moonPhasePriority = moonPhasePriority
         self.stabilizationLevel = stabilizationLevel
         self.moonClarity = moonClarity
+        self.moonGenerationMode = moonGenerationMode
+        self.moonRandomWhiteBalance = moonRandomWhiteBalance
+        self.moonRandomClarity = moonRandomClarity
     }
 }
 
@@ -550,6 +589,7 @@ extension CaptureTuning {
         case ultraTeleSmoothEnabled, ultraTeleSmoothLevel, keepAlbumCopyEnabled
         case realtimeSuperResEnabled, realtimeSuperResModelID, autoRotatePhotoEnabled
         case nonlinearZoomEnabled, adaptiveLensEnabled, extremeStabilizationEnabled, moonClarity
+        case moonGenerationMode, moonRandomWhiteBalance, moonRandomClarity
         case detailMixLevel, moonPhasePriority, stabilizationLevel
     }
 
@@ -604,6 +644,10 @@ extension CaptureTuning {
         stabilizationLevel = levelRaw.flatMap(StabilizationLevel.init(rawValue:)) ?? base.stabilizationLevel
         let clarityRaw = (try? container.decodeIfPresent(String.self, forKey: .moonClarity)) ?? nil
         moonClarity = clarityRaw.flatMap(MoonClarity.init(rawValue:)) ?? base.moonClarity
+        let generationRaw = (try? container.decodeIfPresent(String.self, forKey: .moonGenerationMode)) ?? nil
+        moonGenerationMode = generationRaw.flatMap(MoonGenerationMode.init(rawValue:)) ?? base.moonGenerationMode
+        moonRandomWhiteBalance = flag(.moonRandomWhiteBalance, base.moonRandomWhiteBalance)
+        moonRandomClarity = flag(.moonRandomClarity, base.moonRandomClarity)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -639,6 +683,9 @@ extension CaptureTuning {
         try container.encode(moonPhasePriority.rawValue, forKey: .moonPhasePriority)
         try container.encode(stabilizationLevel.rawValue, forKey: .stabilizationLevel)
         try container.encode(moonClarity.rawValue, forKey: .moonClarity)
+        try container.encode(moonGenerationMode.rawValue, forKey: .moonGenerationMode)
+        try container.encode(moonRandomWhiteBalance, forKey: .moonRandomWhiteBalance)
+        try container.encode(moonRandomClarity, forKey: .moonRandomClarity)
     }
 }
 
