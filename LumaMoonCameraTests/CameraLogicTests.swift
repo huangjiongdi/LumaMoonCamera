@@ -1159,3 +1159,84 @@ final class PreviewTransformTests: XCTestCase {
         XCTAssertEqual(recovered, PreviewTransform.rollLimit, accuracy: 0.001)
     }
 }
+
+/// v10.2：变焦插值——拖动时每帧推进等比例，画面变化量均匀。
+final class ZoomInterpolationTests: XCTestCase {
+    func testFrameIntervalFollowsPreviewRate() {
+        XCTAssertEqual(ZoomInterpolation.frameInterval(maxFrameRate: 60), 1.0 / 60.0, accuracy: 0.0001)
+        XCTAssertEqual(ZoomInterpolation.frameInterval(maxFrameRate: 30), 1.0 / 30.0, accuracy: 0.0001)
+    }
+
+    func testStepMovesTowardsTargetWithoutOvershoot() {
+        let first = ZoomInterpolation.step(from: 1, to: 2, interval: 1.0 / 30.0)
+        XCTAssertGreaterThan(first.value, 1)
+        XCTAssertLessThan(first.value, 2, "一步不该直接跳到目标，否则就是阶跃")
+        XCTAssertFalse(first.settled)
+    }
+
+    func testStepConvergesWithinAboutAHundredMilliseconds() {
+        var value: CGFloat = 1
+        var frames = 0
+        while true {
+            let step = ZoomInterpolation.step(from: value, to: 2, interval: 1.0 / 30.0)
+            value = step.value
+            frames += 1
+            if step.settled { break }
+            XCTAssertLessThan(frames, 30, "55ms 时间常数不该要半秒才收拢")
+        }
+        XCTAssertEqual(value, 2, accuracy: 0.0001)
+    }
+
+    func testZoomingOutAlsoConverges() {
+        var value: CGFloat = 30
+        for _ in 0..<30 {
+            let step = ZoomInterpolation.step(from: value, to: 0.5, interval: 1.0 / 30.0)
+            value = step.value
+            if step.settled { break }
+        }
+        XCTAssertEqual(value, 0.5, accuracy: 0.01)
+    }
+
+    func testSettledIgnoresTinyResidual() {
+        let step = ZoomInterpolation.step(from: 1.4, to: 1.4008, interval: 1.0 / 30.0)
+        XCTAssertTrue(step.settled)
+        XCTAssertEqual(step.value, 1.4008, accuracy: 0.0001)
+    }
+}
+
+/// v10.2：虚拟多摄的显示倍率换算。
+/// 不换算时 0.5× 会被设备下限顶回 1.0（看起来"0.5 没用"），
+/// 1× 落在超广角的 2× 上（看起来"1× 变成 0.5 的镜头和倍数"）。
+final class VirtualZoomMathTests: XCTestCase {
+    func testHalfXReallyIsHalfX() {
+        let factor = VirtualZoomMath.factor(forDisplay: 0.5, base: 2, floor: 1.0, cap: 187)
+        XCTAssertEqual(factor, 1.0, accuracy: 0.0001, "0.5× 必须落到超广角的 1.0")
+        XCTAssertEqual(VirtualZoomMath.display(forFactor: factor, base: 2), 0.5, accuracy: 0.0001)
+    }
+
+    func testOneXUsesWideBase() {
+        let factor = VirtualZoomMath.factor(forDisplay: 1, base: 2, floor: 1.0, cap: 187)
+        XCTAssertEqual(factor, 2.0, accuracy: 0.0001, "1× 是主摄基准 2.0，不是超广角")
+    }
+
+    func testFiveXUsesTeleBase() {
+        XCTAssertEqual(VirtualZoomMath.factor(forDisplay: 5, base: 2, floor: 1.0, cap: 187), 10, accuracy: 0.0001)
+    }
+
+    func testFloorAndCapStillHold() {
+        XCTAssertEqual(VirtualZoomMath.factor(forDisplay: 0.2, base: 2, floor: 1.0, cap: 187), 1.0, accuracy: 0.0001,
+                       "低于下限就停在下限，不写非法值")
+        XCTAssertEqual(VirtualZoomMath.factor(forDisplay: 300, base: 2, floor: 1.0, cap: 187), 187, accuracy: 0.0001)
+    }
+
+    func testExtraCropFillsTheGapAboveDeviceCap() {
+        let applied = VirtualZoomMath.factor(forDisplay: 300, base: 2, floor: 1.0, cap: 187)
+        let delivered = VirtualZoomMath.display(forFactor: applied, base: 2)
+        XCTAssertEqual(delivered, 93.5, accuracy: 0.01)
+        XCTAssertEqual(VirtualZoomMath.extraCrop(requested: 300, deliveredDisplay: delivered), 300 / 93.5, accuracy: 0.01)
+    }
+
+    func testZeroBaseFallsBackToTwo() {
+        XCTAssertEqual(VirtualZoomMath.factor(forDisplay: 1, base: 0, floor: 1, cap: 100), 2, accuracy: 0.0001)
+    }
+}

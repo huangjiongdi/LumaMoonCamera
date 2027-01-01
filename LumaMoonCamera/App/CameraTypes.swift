@@ -611,6 +611,37 @@ enum ZoomLens: Int, CaseIterable, Equatable {
     }
 }
 
+/// 虚拟多摄的显示倍率换算（纯数学，便于单元测试）。
+///
+/// AVFoundation 的虚拟多摄以最广的 constituent 当 `videoZoomFactor` 的 1.0，
+/// 所以"显示 1×"对应 `virtualDeviceSwitchOverVideoZoomFactors` 的第一个切换点（通常 2.0）。
+/// 不做换算就会出现：0.5× 被设备下限顶回 1.0（0.5 档没用）、1× 落在超广角的 2× 上
+/// （1 档显示成 0.5 的镜头和视野）。
+enum VirtualZoomMath {
+    /// 设备没报切换点时按三摄/双宽的常规值兜底。
+    static let defaultBase: CGFloat = 2
+
+    /// 显示倍率 → 这台虚拟设备要写的 videoZoomFactor（已按设备上下限收拢）。
+    static func factor(forDisplay display: CGFloat, base: CGFloat, floor: CGFloat, cap: CGFloat) -> CGFloat {
+        let safeBase = base > 0.1 ? base : defaultBase
+        let wanted = max(0.1, display) * safeBase
+        let low = max(0.1, floor)
+        let high = max(low, cap)
+        return min(high, max(low, wanted))
+    }
+
+    /// videoZoomFactor → 实际交付的显示倍率（用于算还差多少交给软件裁切）。
+    static func display(forFactor factor: CGFloat, base: CGFloat) -> CGFloat {
+        let safeBase = base > 0.1 ? base : defaultBase
+        return max(0.01, factor / safeBase)
+    }
+
+    /// 还差多少倍要交给软件裁切 + 超分。
+    static func extraCrop(requested: CGFloat, deliveredDisplay: CGFloat) -> CGFloat {
+        max(1, requested / max(0.01, deliveredDisplay))
+    }
+}
+
 struct CameraZoomPlan: Equatable {
     /// 这次用哪颗物理镜头出图。
     let lens: ZoomLens

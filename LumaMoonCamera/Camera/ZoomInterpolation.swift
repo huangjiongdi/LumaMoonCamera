@@ -1,0 +1,27 @@
+import Foundation
+import CoreGraphics
+
+/// 变焦插值的纯数学：拖动时的目标倍率与已经落进设备的值之间按预览帧率等比例收拢。
+///
+/// 之前是「16ms 合并窗口 + 直接把目标值写进设备」：写入时刻和 30fps 的预览帧对不齐，
+/// 于是有的预览帧跨了两步变焦、下一帧一步都不动，观感就是一卡一抽。
+/// 现在推进频率跟着预览帧率走，每帧推进剩余差值的固定比例，画面每帧的变化量才均匀。
+enum ZoomInterpolation {
+    /// 时间常数：约 55ms 收拢到目标。再小就抖，再大就跟不上手指。
+    static let timeConstant: TimeInterval = 0.055
+    /// 认为已经到位的阈值（显示倍率单位）。
+    static let settleEpsilon: CGFloat = 0.0015
+
+    /// 预览帧率对应的推进间隔：60fps 格式每 1/60 秒推一次，30fps 格式每 1/30 秒推一次。
+    static func frameInterval(maxFrameRate: Double) -> TimeInterval {
+        maxFrameRate >= 55 ? 1.0 / 60.0 : 1.0 / 30.0
+    }
+
+    /// 走一步。返回推进后的值与是否已经到位。
+    static func step(from current: CGFloat, to target: CGFloat, interval: TimeInterval) -> (value: CGFloat, settled: Bool) {
+        let alpha = CGFloat(1 - exp(-max(0.0005, interval) / timeConstant))
+        let next = current + (target - current) * alpha
+        if abs(target - next) < settleEpsilon { return (target, true) }
+        return (next, false)
+    }
+}

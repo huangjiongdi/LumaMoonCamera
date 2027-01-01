@@ -24,6 +24,10 @@ final class RealtimeZoomEnhancer {
     /// 每帧跑模型会把 GPU 打满、视频管线堵死（v10.0 点开胶囊即卡死的根因）。
     var selectedModelID: String = ""
 
+    /// 拖动变焦期间由 CameraController 置 true：整帧增强与变焦写入抢算力，
+    /// 让路之后变焦才能按 60 帧连续推。抬手 0.45 秒后自动放开。
+    var isPaused = false
+
     func reset() {
         queue.async { [weak self] in
             guard let self else { return }
@@ -40,7 +44,7 @@ final class RealtimeZoomEnhancer {
     static let targetFPS: Double = 30
 
     func handle(pixelBuffer: CVPixelBuffer) {
-        guard !isBusy else { return }
+        guard !isPaused, !isBusy else { return }
         let now = CACurrentMediaTime()
         // 只做节流上限（略高于 30fps），不是以前那种 2fps 的取样。
         guard now - lastFrameTime >= 1.0 / (Self.targetFPS * 1.6) else { return }

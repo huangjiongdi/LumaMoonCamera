@@ -208,8 +208,13 @@ final class CameraController: NSObject, ObservableObject {
     private func submitZoom(_ value: CGFloat, commit: Bool) {
         guard !isCapturing else { return }
         let target = clampDisplayZoom(value)
+        markZoomInteraction()
         if commit {
-            zoomLock.lock(); pendingPublishUI = true; zoomLock.unlock()
+            zoomLock.lock()
+            pendingPublishUI = true
+            zoomInterpTarget = target
+            let shouldSchedule = zoomRequests.enqueue(target)
+            zoomLock.unlock()
             if Thread.isMainThread {
                 if abs(displayZoom - target) > 0.0005 { displayZoom = target }
             } else {
@@ -217,13 +222,16 @@ final class CameraController: NSObject, ObservableObject {
                     if abs(self.displayZoom - target) > 0.0005 { self.displayZoom = target }
                 }
             }
+            // 松手：一次落定，并把界面状态刷到最后那一档。
+            guard shouldSchedule else { return }
+            sessionQueue.asyncAfter(deadline: .now() + 0.016) { self.drainZoomRequests() }
+            return
         }
         zoomLock.lock()
-        let shouldSchedule = zoomRequests.enqueue(target)
+        zoomInterpTarget = target
         zoomLock.unlock()
-        guard shouldSchedule else { return }
-        // 20ms 合并窗口：120Hz 拖动只按 50Hz 落设备，跨镜头切换点上不会把 session 拖住。
-        sessionQueue.asyncAfter(deadline: .now() + 0.02) { self.drainZoomRequests() }
+        // 拖动：交给插值 ticker 按预览帧率推，每次推进等比例，画面每帧的变化量才均匀。
+        sessionQueue.async { self.startZoomTicker() }
     }
 
     private func drainZoomRequests() {
@@ -238,8 +246,56 @@ final class CameraController: NSObject, ObservableObject {
                 if publish { publishZoomState() }
                 return
             }
+            zoomInterpApplied = requested
             setZoomInternal(requested, publishUI: publish)
         }
+    }
+
+    // MARK: - 变焦插值（让每帧推进量均匀）
+
+    /// 拖动目标值与已经写进设备的值。两者之间按预览帧率等比例收拢。
+    private var zoomInterpTarget: CGFloat = 1
+    private var zoomInterpApplied: CGFloat = 1
+    private var zoomTicker: DispatchSourceTimer?
+
+    /// 预览帧率决定推进频率：30fps 格式每 1/30 秒推一次，60fps 格式每 1/60 秒推一次。
+    /// 之前是 16ms 定死，和 30fps 预览对不齐，会出现"跨两帧跳一大步、下一帧不动"的抽搐感。
+    private var zoomTickInterval: TimeInterval {
+        guard let device = videoDeviceInput?.device else { return 1.0 / 30.0 }
+        let maxFPS = device.activeFormat.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 30
+        return ZoomInterpolation.frameInterval(maxFrameRate: maxFPS)
+    }
+
+    private func startZoomTicker() {
+        dispatchPrecondition(condition: .onQueue(sessionQueue))
+        guard zoomTicker == nil else { return }
+        let interval = zoomTickInterval
+        // 起点取上一次真正落定的倍率，ticker 重新起跑时不会从旧值一路"抢跑"过去。
+        zoomInterpApplied = max(0.5, lastRequestedDisplay)
+        let timer = DispatchSource.makeTimerSource(queue: sessionQueue)
+        timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(2))
+        timer.setEventHandler { [weak self] in self?.advanceZoomInterpolation(interval: interval) }
+        timer.resume()
+        zoomTicker = timer
+    }
+
+    private func stopZoomTicker() {
+        dispatchPrecondition(condition: .onQueue(sessionQueue))
+        guard let timer = zoomTicker else { return }
+        timer.cancel()
+        zoomTicker = nil
+    }
+
+    /// 指数收拢：每帧推进剩余差值的固定比例，时间常数约 55ms——跟手，但不抖。
+    private func advanceZoomInterpolation(interval: TimeInterval) {
+        dispatchPrecondition(condition: .onQueue(sessionQueue))
+        zoomLock.lock()
+        let target = zoomInterpTarget
+        zoomLock.unlock()
+        let step = ZoomInterpolation.step(from: zoomInterpApplied, to: target, interval: interval)
+        zoomInterpApplied = step.value
+        setZoomInternal(step.value, publishUI: false)
+        if step.settled { stopZoomTicker() }
     }
 
     private func publishZoomState() {
@@ -251,6 +307,7 @@ final class CameraController: NSObject, ObservableObject {
         zoomRequests.reset()
         pendingPublishUI = false
         zoomLock.unlock()
+        sessionQueue.async { self.stopZoomTicker() }
     }
 
     func setFlash() {
@@ -718,9 +775,47 @@ final class CameraController: NSObject, ObservableObject {
     }
 
     private func applyPreviewScale(_ scale: CGFloat) {
+        let changed = abs(scale - currentPreviewScale) > 0.001
         currentPreviewScale = scale
+        // 缩放没变就不推主线程：拖动时这个函数会被调用几十次/秒，
+        // 每次都派发一次主线程任务会把渲染队列挤满，反而掉帧。
+        guard changed else { return }
         // 只改 CALayer 的仿射变换，走 CATransaction 关动画，完全绕开 SwiftUI 状态。
         pushPreviewTransform()
+    }
+
+    // MARK: - 变焦交互期间让路
+
+    /// 拖动变焦期间暂停实时超清的整帧处理：图像管线与变焦写入同时抢算力，画面就会一卡一抽。
+    /// 抬手后 0.45 秒自动恢复，贴图重新接上。
+    private var zoomInteractionTimer: Timer?
+    private var lastZoomInteractionAt: CFTimeInterval = 0
+    private(set) var isZoomInteracting = false
+
+    /// 只在交互起点做一次重活（撤贴图、暂停增强），之后每 60Hz 的调用只是一次时间戳写入，
+    /// 不会反复创建 Timer——那本身就会把主线程拖慢。
+    private func markZoomInteraction() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.markZoomInteraction() }
+            return
+        }
+        lastZoomInteractionAt = CACurrentMediaTime()
+        guard !isZoomInteracting else { return }
+        isZoomInteracting = true
+        realtimeEnhancer.isPaused = true
+        // 先撤掉贴图，露出原生预览：低分辨率但绝对跟手，松手后再把超清贴回去。
+        previewView?.showEnhanced(nil)
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            guard CACurrentMediaTime() - self.lastZoomInteractionAt >= 0.45 else { return }
+            self.zoomInteractionTimer?.invalidate()
+            self.zoomInteractionTimer = nil
+            self.isZoomInteracting = false
+            self.realtimeEnhancer.isPaused = false
+            self.updateRealtimeSuperResIfNeeded()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        zoomInteractionTimer = timer
     }
 
     // MARK: - 极致防抖（传感器反向抵消）
@@ -849,6 +944,9 @@ final class CameraController: NSObject, ObservableObject {
     }
 
     private func setZoomInternal(_ requestedDisplayZoom: CGFloat, publishUI: Bool = true) {
+        // 松手 / 点档位 / 切模式这些"定下来"的调用一律强制落镜头；
+        // 拖动过程中的高频调用才走迟滞，避免在 1×、5× 边界上来回换 input。
+        let forceSwitch = publishUI
         let requested = clampDisplayZoom(requestedDisplayZoom)
         lastRequestedDisplay = requested
         if CameraZoomMapping.usesVirtualCamera(nonlinear: tuning.nonlinearZoomEnabled,
@@ -866,30 +964,47 @@ final class CameraController: NSObject, ObservableObject {
         default:
             // 自适应镜头：按真实对焦位置分远近三档决定用哪颗物理镜头；
             // 关掉就回到固定分段：0.5–0.9 超广角、1–4.9 主摄、5 以上长焦。
+            let desired: ZoomLens
             if tuning.adaptiveLensEnabled {
-                lensForRequest = adaptiveLens(forDisplay: requested,
-                                              focus: videoDeviceInput?.device.lensPosition ?? 0)
+                desired = adaptiveLens(forDisplay: requested,
+                                       focus: videoDeviceInput?.device.lensPosition ?? 0)
             } else {
-                lensForRequest = ZoomLens.lens(forDisplay: requested)
+                desired = ZoomLens.lens(forDisplay: requested)
             }
+            // 迟滞：拖动经过 1× / 5× 边界时手指一抖就会来回换 input，
+            // 每次换 input 都要重配 session，观感就是"一卡一抽"。这里要求新镜头
+            // 坚持一小会儿才真的切，且切完进冷却期，边界上不会再来回抽。
+            lensForRequest = forceSwitch ? desired : settledLens(desired: desired, display: requested)
+            if forceSwitch { resetLensHysteresis() }
         }
         // 用设备级上限，不用 activeFormat 的上限：48MP 格式的 videoMaxZoomFactor 只有 1× 左右。
         let maximumNative = max(1, physicalDevices[lensForRequest]?.maxAvailableVideoZoomFactor ?? 32)
-        let plan = CameraZoomMapping.plan(
+        var plan = CameraZoomMapping.plan(
             requested: requested,
             mode: sessionMode,
             maximumNative: maximumNative
         )
+        if plan.lens != lensForRequest {
+            // 迟滞期间还留在旧镜头上：按旧镜头的基准换算倍率，超出的部分交给设备上限。
+            let native = min(maximumNative, max(0.5, requested / lensForRequest.displayBase))
+            plan = CameraZoomPlan(lens: lensForRequest, nativeFactor: native, extraCrop: 1)
+        }
+        let lensChanged = lensForRequest != lockedLens
         guard switchToLens(plan.lens, display: requested) else {
             DispatchQueue.main.async { self.statusMessage = "该焦段的物理镜头暂不可用" }
             return
         }
         if let device = videoDeviceInput?.device {
-            applyNativeZoom(plan.nativeFactor, on: device, smooth: false)
+            // 换镜头这一下用 ramp 过渡（约 0.18 秒推到位），避免"跳一下"；
+            // 同镜头内的连续拖动走直接赋值，跟着手指 60 帧走，不做额外插值。
+            applyNativeZoom(plan.nativeFactor, on: device, smooth: lensChanged)
         }
         handoffHoldDevice = nil
         // 锁定镜头方案下画面完全由设备变焦决定，预览层不再叠加放大，避免“设备没变、画面却跳”。
-        DispatchQueue.main.async { self.applyPreviewScale(1) }
+        // 只在上一帧还带着放大时才复位，拖动中每帧都派发会平白多一次主线程调度。
+        if abs(currentPreviewScale - 1) > 0.01 {
+            DispatchQueue.main.async { self.applyPreviewScale(1) }
+        }
         let nativeFactor = plan.nativeFactor
         let extraCrop = plan.extraCrop
         let lens = plan.lens
@@ -996,22 +1111,53 @@ final class CameraController: NSObject, ObservableObject {
         }
     }
 
-    /// 虚拟多摄上的变焦：直接把显示倍率写进这颗设备，镜头交接由系统完成，
-    /// 所以 0.5×→5× 的过渡是连续的（ramp 只是让数字段不抖）。
-    /// 超过设备硬件上限的部分退回软件裁切 + 超分，和分段方案的规则一致。
+    /// 虚拟多摄在"显示倍率 1×"上对应的 videoZoomFactor。
+    ///
+    /// AVFoundation 的虚拟多摄以**最广的 constituent（超广角）**当 1.0 基准：
+    /// 对 0.5×/1×/5× 的三摄与 0.5×/1× 的双宽，`virtualDeviceSwitchOverVideoZoomFactors`
+    /// 的第一个切换点（2.0）才是主摄 1×。不换算的后果正是用户看到的两个症状：
+    /// 0.5× 被设备下限顶到 1.0（"0.5 倍没有用"），1× 反而落在超广角的 2× 上
+    /// （"1 倍变成 0.5 的镜头和倍数"）。
+    private var virtualDisplayBase: CGFloat {
+        guard let device = videoDeviceInput?.device else { return 2 }
+        guard device.deviceType == .builtInTripleCamera
+            || device.deviceType == .builtInDualWideCamera else { return 1 }
+        if let first = device.virtualDeviceSwitchOverVideoZoomFactors.first?.doubleValue,
+           first > 0.2 {
+            return CGFloat(first)
+        }
+        return 2
+    }
+
+    /// 虚拟多摄上的变焦：显示倍率先乘基准换算成 videoZoomFactor，再整段交给设备，
+    /// 镜头交接由 AVFoundation 自己完成，所以 0.5×→300× 没有 input 切换、没有黑帧。
+    ///
+    /// 流畅的两个要点：
+    /// 1. 拖动时 ticker 每帧只推进一点点，这里**直接赋值**（smooth=false）；
+    ///    以前每帧都 `cancelVideoZoomRamp()` 再 `ramp(...)`，ramp 永远走不完，
+    ///    画面就变成"一卡一抽"。只有点档位/松手/大跳变才走 ramp。
+    /// 2. 上限用设备级 `maxAvailableVideoZoomFactor`，不用 activeFormat 的
+    ///    `videoMaxZoomFactor`（12MP 格式上那个值很小，会把高倍砍成一段"拖不动"）。
     private func applyVirtualZoom(requested: CGFloat, publishUI: Bool) {
         guard let device = videoDeviceInput?.device else { return }
-        // 虚拟多摄的最小倍率就是 0.5×（超广角），不能按 1× 起算，否则 0.5× 会被抬成主摄。
-        let floor = max(0.1, device.minAvailableVideoZoomFactor)
-        let cap = max(floor, device.maxAvailableVideoZoomFactor)
-        let applied = min(cap, max(floor, requested))
-        applyNativeZoom(applied, on: device, smooth: true)
+        let base = virtualDisplayBase
+        let floorFactor = max(0.5, device.minAvailableVideoZoomFactor)
+        let cap = max(floorFactor, device.maxAvailableVideoZoomFactor)
+        let applied = VirtualZoomMath.factor(forDisplay: requested, base: base, floor: floorFactor, cap: cap)
+        let deliveredDisplay = VirtualZoomMath.display(forFactor: applied, base: base)
+
+        let stepping = zoomTicker != nil
+        let jump = abs(device.videoZoomFactor - applied) > max(0.75, applied * 0.08)
+        // 拖动中每帧只推进一点：直写最平滑。点档位/松手的大跳变才走 ramp。
+        applyNativeZoom(applied, on: device, smooth: jump && !stepping, useDeviceMaximum: true)
+
         lockedLens = ZoomLens.lens(forDisplay: requested)
-        let extraCrop = max(1, requested / applied)
-        // 视觉放大与取景框的几何上限保持一致（PreviewTransform 也封顶 2×），
-        // 否则预览会按住一个层内不可能达到的倍数去缩放，看起来反而缩放不动。
+        let extraCrop = VirtualZoomMath.extraCrop(requested: requested, deliveredDisplay: deliveredDisplay)
         let previewScale = min(PreviewTransform.scaleRange.upperBound, max(1, extraCrop))
-        DispatchQueue.main.async { self.applyPreviewScale(previewScale) }
+        if abs(previewScale - currentPreviewScale) > 0.01 {
+            let scale = previewScale
+            DispatchQueue.main.async { self.applyPreviewScale(scale) }
+        }
         guard publishUI else { return }
         let sampling = samplingText(display: requested)
         let lens = lockedLens
@@ -1059,6 +1205,39 @@ final class CameraController: NSObject, ObservableObject {
                                        hasTele: physicalDevices[.tele] != nil)
     }
 
+    // MARK: - 镜头切换迟滞
+
+    /// 上一次真正换 input 的时刻。
+    private var lastLensSwitchAt: CFTimeInterval = 0
+    /// 正在"想要"的那颗镜头，以及它已经坚持了多久。
+    private var candidateLens: ZoomLens?
+    private var candidateSince: CFTimeInterval = 0
+    /// 候选必须坚持这么久才允许真的换 input：手指快速扫过边界时不切，省掉一次 session 重配。
+    private static let lensCandidateHold: CFTimeInterval = 0.12
+    /// 换完镜头的冷却期：这段时间内绝不再换，边界抖动不会造成连续抽帧。
+    private static let lensSwitchCooldown: CFTimeInterval = 0.28
+
+    private func resetLensHysteresis() {
+        candidateLens = nil
+        candidateSince = 0
+    }
+
+    /// 拖动中决定"这次到底用哪颗镜头"。想在边界附近来回抽的时候，留在旧镜头上用数字变焦顶着。
+    private func settledLens(desired: ZoomLens, display: CGFloat) -> ZoomLens {
+        guard desired != lockedLens else {
+            resetLensHysteresis()
+            return lockedLens
+        }
+        let now = CACurrentMediaTime()
+        if candidateLens != desired {
+            candidateLens = desired
+            candidateSince = now
+        }
+        if now - lastLensSwitchAt < Self.lensSwitchCooldown { return lockedLens }
+        if now - candidateSince >= Self.lensCandidateHold { return desired }
+        return lockedLens
+    }
+
     /// 换到另一颗物理镜头。只有跨倍率区间才会真正换 input，区间内部只改那颗镜头的设备变焦。
     @discardableResult
     private func switchToLens(_ lens: ZoomLens, display: CGFloat) -> Bool {
@@ -1085,6 +1264,8 @@ final class CameraController: NSObject, ObservableObject {
         session.addInput(input)
         videoDeviceInput = input
         lockedLens = lens
+        lastLensSwitchAt = CACurrentMediaTime()
+        resetLensHysteresis()
         prepareFormats(for: target)
         session.commitConfiguration()
         if let connection = photoOutput.connection(with: .video), connection.isVideoRotationAngleSupported(90) {
@@ -1141,24 +1322,58 @@ final class CameraController: NSObject, ObservableObject {
         if let target = zoomPhotoDimensions {
             photoOutput.maxPhotoDimensions = target
         }
+        capPreviewFrameRate(device)
+    }
+
+    /// 把预览帧率顶到这颗镜头当前格式真正支持的最高档（60 或 30）。
+    ///
+    /// 变焦过渡的观感直接等于预览帧率 × 每帧均匀度：30fps 格式上再怎么插值也只有
+    /// 30 个画面，所以先看格式是否原生支持 60fps。设置不支持的帧率会抛 Objective-C
+    /// 异常、Swift 接不住，所以必须先确认 range 覆盖到目标值再写。
+    private func capPreviewFrameRate(_ device: AVCaptureDevice) {
+        let ranges = device.activeFormat.videoSupportedFrameRateRanges
+        func supports(_ fps: Double) -> Bool {
+            ranges.contains { $0.minFrameRate <= fps + 0.01 && $0.maxFrameRate >= fps - 0.01 }
+        }
+        let target: Double
+        if supports(60) { target = 60 } else if supports(30) { target = 30 } else { return }
+        guard (try? device.lockForConfiguration()) != nil else { return }
+        defer { device.unlockForConfiguration() }
+        let duration = CMTime(value: 1, timescale: CMTimeScale(target.rounded()))
+        if device.activeVideoMinFrameDuration != duration {
+            device.activeVideoMinFrameDuration = duration
+        }
+        if device.activeVideoMaxFrameDuration != duration {
+            device.activeVideoMaxFrameDuration = duration
+        }
     }
 
     /// 只在这颗镜头内部做数字变焦，绝不跨镜头、绝不做后处理裁切。
-    private func applyNativeZoom(_ native: CGFloat, on device: AVCaptureDevice, smooth: Bool = false) {
+    private func applyNativeZoom(_ native: CGFloat,
+                                 on device: AVCaptureDevice,
+                                 smooth: Bool = false,
+                                 useDeviceMaximum: Bool = false) {
         do {
             try device.lockForConfiguration()
             defer { device.unlockForConfiguration() }
-            let cap = max(0.1, min(device.activeFormat.videoMaxZoomFactor, device.maxAvailableVideoZoomFactor))
+            // 虚拟多摄要走设备级上限；物理镜头的 activeFormat 上限在 12MP 格式上常只剩十几倍，
+            // 拿它当上限会让高倍"拖不动"。
+            let cap = useDeviceMaximum
+                ? max(0.1, device.maxAvailableVideoZoomFactor)
+                : max(0.1, min(device.activeFormat.videoMaxZoomFactor, device.maxAvailableVideoZoomFactor))
             // 物理镜头最小就是 1×；虚拟多摄可以是 0.5×，按设备自己报的下限走。
             let floor = max(0.1, device.minAvailableVideoZoomFactor)
             let value = min(cap, max(floor, native))
+            let delta = abs(device.videoZoomFactor - value)
+            guard delta > 0.0008 else { return }
+            // 刚换完镜头的那次 ramp 正在跑，而插值的下一步只差一点点：
+            // 这时候别 cancel，让 ramp 把过渡走完，否则换镜头那一下会变成"跳一下"。
+            if !smooth, device.isRampingVideoZoom, delta < 0.35 { return }
             if device.isRampingVideoZoom { device.cancelVideoZoomRamp() }
-            guard abs(device.videoZoomFactor - value) > 0.0008 else { return }
-            if smooth, device.isRampingVideoZoom == false, abs(value - device.videoZoomFactor) > 0.02 {
-                // 约 0.22 秒走完全程：跨镜头时观感是连续推近/拉远，而不是"跳一下"。
-                let delta = abs(value - device.videoZoomFactor)
+            if smooth, delta > 0.02 {
+                // 约 0.18 秒走完全程：跨镜头时观感是连续推近/拉远，而不是"跳一下"。
                 // ramp 的第二个参数是 Float，传 CGFloat 会编译不过（v3.3 构建就折在这里）。
-                let rate = max(2.0, Float(delta / 0.22))
+                let rate = max(2.0, Float(delta / 0.18))
                 device.ramp(toVideoZoomFactor: value, withRate: rate)
             } else {
                 device.videoZoomFactor = value
@@ -1256,6 +1471,8 @@ final class CameraController: NSObject, ObservableObject {
             connection.videoRotationAngle = 90
         }
         device.unlockForConfiguration()
+        // 新格式的帧率范围和旧格式不一定一样，重新按新格式封顶一次。
+        capPreviewFrameRate(device)
         return true
     }
 

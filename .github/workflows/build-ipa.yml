@@ -245,21 +245,21 @@ jobs:
           FILES=(artifacts/LumaMoonCamera-iPhone16ProMax.ipa artifacts/SHA256SUMS.txt artifacts/model-report.json)
           # 先建空的 release，再逐个 --clobber 上传：以前把三个文件和 create 放一起，
           # 大文件上传中途重试会撞 "ReleaseAsset.name already exists"（422）直接判负。
-          if ! gh release view v10.1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create v10.1 \
+          if ! gh release view v10.2 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create v10.2 \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
-              --title 'Luma Moon Camera v10.1' \
-              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v10.1 is a fix release on top of v10.0. Two bugs are fixed. First, above 150x the viewfinder collapsed to a small block stuck in the top left corner: when the preview layer carried a non identity transform the old layout code wrote frame instead of bounds and position, so UIKit divided the bounds by the zoom scale and shrank the picture to about one over 1.6 of the frame. The preview layer is now a plain sublayer positioned by bounds and position, so the picture always fills the frame at any zoom up to 300x. Second, tapping the realtime super resolution capsule froze the whole app: v10.0 pushed every frame through the neural model in 128 pixel tiles, dozens of inferences per frame, which saturated the GPU and blocked the video pipeline. The preview is rolled back to the fast Core Image channel from v8.0, one pass per frame of Lanczos upscale, noise reduction and a wide low intensity unsharp mask, so it stays responsive; real models run on the captured photo and in the gallery only. The motion cancellation translation is also limited to six percent of the frame and no longer multiplied by the zoom scale, so extreme stabilisation cannot drag the picture out of the viewfinder. Everything else from v10.0 stays: the two independent lens switches, the realtime capsule from 10x, the six gallery modes and the hold to slide zoom interaction.'
+              --title 'Luma Moon Camera v10.2' \
+              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v10.2 fixes virtual multi camera zoom and makes the zoom gesture smooth. Two bugs fixed. First, with non linear zoom and adaptive lens both on, 0.5x did nothing and 1x showed the ultra wide field of view: the display zoom was written straight into videoZoomFactor, but a virtual multi camera treats its widest constituent as 1.0, so 1x of display is 2.0 of factor. Every zoom is now converted by the first switch over factor, so 0.5x lands on ultra wide, 1x on wide and 5x on telephoto, and all three lenses are used normally. Second, the zoom stuttered. Each frame cancelled the running ramp and started a new one, so the ramp never finished and the picture jumped in small steps. During a drag the device zoom is now written directly every frame, at the preview frame rate the active format supports, 60 when available and 30 otherwise, and only a deliberate jump uses a ramp. The virtual camera also uses the device level maximum zoom factor instead of the active format one, so high zoom no longer stops moving partway. Everything earlier stays: two lens switches, realtime capsule from 10x, six gallery modes, hold to slide zoom.'
           fi
           for file in "${FILES[@]}"; do
             for attempt in 1 2 3 4; do
-              if gh release upload v10.1 "$file" --repo "$GITHUB_REPOSITORY" --clobber; then
+              if gh release upload v10.2 "$file" --repo "$GITHUB_REPOSITORY" --clobber; then
                 break
               fi
               echo "upload retry $attempt for $file"
               sleep 10
             done
           done
-          gh release view v10.1 --repo "$GITHUB_REPOSITORY" --json url,assets
+          gh release view v10.2 --repo "$GITHUB_REPOSITORY" --json url,assets
 
