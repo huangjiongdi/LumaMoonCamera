@@ -292,12 +292,20 @@ struct CaptureTuning: Equatable, Codable {
     /// 传感器噪点放大成一粒粒"芝麻"，4× 超分再一描边就是满屏颗粒。打开后这一段改成
     /// 「先把颗粒整体抹平 → 再超清」，并压低这一档的锐化，宁可少一点硬边也不要砂纸感。
     var ultraTeleSmoothEnabled = true
+    /// 超长焦平滑强度（0.3–1，默认 0.85）：决定 30× 以上的抹平厚度。
+    /// v2.8 起真实生效：0.85 时源图柔化半径约 2.9px、超清后平坦区再补一层约 4.9px 的
+    /// "只糊平坦区、不碰轮廓"混合；拉到 1 更干净更软，压到 0.3 只拔斑点。
+    var ultraTeleSmoothLevel: Double = 0.85
     /// App 内相册保留成片：默认开启。存的是**成片本身**（和写进系统相册的是同一份字节，
     /// 不是另存的相机原图），只为让「点缩略图 → 相册」能立刻看到刚拍的那张。
     /// 关掉后图库只会显示系统相册写入失败时的兜底副本。
     var keepAlbumCopyEnabled = true
     /// 实时 AI 超清望远：30× 以上预览框上方胶囊，可随时开关。
     var realtimeSuperResEnabled = true
+    /// 识别拍摄方向 · 自动旋转照片：默认开启。每次按下快门前读一次设备真实姿态
+    /// （竖拿/横拿/倒拿，含地平线微倾），把照片输出连接旋转到「画面正立」的角度，
+    /// 再交给后处理。关掉后一律按竖拍输出，行为和 v2.7 一致。
+    var autoRotatePhotoEnabled = true
     /// 细节回注强度：把真实（低分辨率）像素的边缘高频按这个强度混回超分结果。
     /// v2.3 起只混"边缘带"，不再全图按比例叠——全图叠一层低分辨率图正是涂抹感的来源。
     var detailMixLevel: Double = 0.55
@@ -322,6 +330,8 @@ struct CaptureTuning: Equatable, Codable {
          highZoomEISEnabled: Bool = true,
          multiFrameFusionEnabled: Bool = false,
          ultraTeleSmoothEnabled: Bool = true,
+         ultraTeleSmoothLevel: Double = 0.85,
+         autoRotatePhotoEnabled: Bool = true,
          keepAlbumCopyEnabled: Bool = true,
          realtimeSuperResEnabled: Bool = true,
          detailMixLevel: Double = 0.55) {
@@ -344,6 +354,8 @@ struct CaptureTuning: Equatable, Codable {
         self.highZoomEISEnabled = highZoomEISEnabled
         self.multiFrameFusionEnabled = multiFrameFusionEnabled
         self.ultraTeleSmoothEnabled = ultraTeleSmoothEnabled
+        self.ultraTeleSmoothLevel = ultraTeleSmoothLevel
+        self.autoRotatePhotoEnabled = autoRotatePhotoEnabled
         self.keepAlbumCopyEnabled = keepAlbumCopyEnabled
         self.realtimeSuperResEnabled = realtimeSuperResEnabled
         self.detailMixLevel = detailMixLevel
@@ -357,8 +369,8 @@ extension CaptureTuning {
         case sharpening, noiseReduction, jpegInsteadOfHEIF
         case detailLevel, effortLevel, edgeSharpenLevel, highZoomEdgeBoost
         case sharpDenoiseEnabled, highZoomEISEnabled, multiFrameFusionEnabled
-        case ultraTeleSmoothEnabled, keepAlbumCopyEnabled
-        case realtimeSuperResEnabled
+        case ultraTeleSmoothEnabled, ultraTeleSmoothLevel, keepAlbumCopyEnabled
+        case realtimeSuperResEnabled, autoRotatePhotoEnabled
         case detailMixLevel
     }
 
@@ -396,6 +408,8 @@ extension CaptureTuning {
         highZoomEISEnabled = flag(.highZoomEISEnabled, base.highZoomEISEnabled)
         multiFrameFusionEnabled = flag(.multiFrameFusionEnabled, base.multiFrameFusionEnabled)
         ultraTeleSmoothEnabled = flag(.ultraTeleSmoothEnabled, base.ultraTeleSmoothEnabled)
+        ultraTeleSmoothLevel = number(.ultraTeleSmoothLevel, base.ultraTeleSmoothLevel)
+        autoRotatePhotoEnabled = flag(.autoRotatePhotoEnabled, base.autoRotatePhotoEnabled)
         keepAlbumCopyEnabled = flag(.keepAlbumCopyEnabled, base.keepAlbumCopyEnabled)
         realtimeSuperResEnabled = flag(.realtimeSuperResEnabled, base.realtimeSuperResEnabled)
         detailMixLevel = number(.detailMixLevel, base.detailMixLevel)
@@ -422,6 +436,8 @@ extension CaptureTuning {
         try container.encode(highZoomEISEnabled, forKey: .highZoomEISEnabled)
         try container.encode(multiFrameFusionEnabled, forKey: .multiFrameFusionEnabled)
         try container.encode(ultraTeleSmoothEnabled, forKey: .ultraTeleSmoothEnabled)
+        try container.encode(ultraTeleSmoothLevel, forKey: .ultraTeleSmoothLevel)
+        try container.encode(autoRotatePhotoEnabled, forKey: .autoRotatePhotoEnabled)
         try container.encode(keepAlbumCopyEnabled, forKey: .keepAlbumCopyEnabled)
         try container.encode(realtimeSuperResEnabled, forKey: .realtimeSuperResEnabled)
         try container.encode(detailMixLevel, forKey: .detailMixLevel)
