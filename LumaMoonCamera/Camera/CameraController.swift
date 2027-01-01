@@ -251,13 +251,32 @@ final class CameraController: NSObject, ObservableObject {
             return
         }
         zoomLock.lock()
+        let previous = lastRequestedDisplay
         zoomInterpTarget = target
         zoomLock.unlock()
-        // 拖动：交给插值 ticker 按预览帧率推，每次推进等比例，画面每帧的变化量才均匀。
-        sessionQueue.async { self.startZoomTicker() }
+        // 拖动：小幅变化**直写设备**，不做插值。
+        //
+        // 之前每个拖动采样都启动指数插值（时间常数 55ms），手指快速扫过 5×→100× 时
+        // 画面要追 3–6 帧才跟上，读数已经 100× 而画面还在 40×——用户说的
+        // "映射的倍数不对应镜头"、"一卡一抽"都有这一份。小幅变化直写，设备本身
+        // 在帧间连续插值，看起来就是平滑的；只有点刻度/大跳变（≥1.8×）才走插值。
+        let ratio = abs(log(max(0.01, target) / max(0.01, previous)))
+        if ratio > 0.6 {
+            sessionQueue.async { self.startZoomTicker() }
+        } else {
+            sessionQueue.async {
+                // 直写前必须把插值器停掉：否则 ticker 还拿着旧目标往回拉，
+                // 直写和插值两个源同时写 videoZoomFactor，画面就会来回抽。
+                self.stopZoomTicker()
+                self.zoomInterpApplied = target
+                self.setZoomInternal(target, publishUI: false)
+            }
+        }
     }
 
     private func drainZoomRequests() {
+        // 松手落点直接写设备，先把拖动期残留的插值停掉，免得两个源抢着写。
+        stopZoomTicker()
         while true {
             zoomLock.lock()
             let next = zoomRequests.next()
