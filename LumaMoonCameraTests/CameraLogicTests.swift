@@ -1077,7 +1077,9 @@ final class AdaptiveLensTests: XCTestCase {
         XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: false, adaptive: false),
                        "两个都关：只连物理镜头，按倍率分段锁定")
         XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: false))
-        XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: false, adaptive: true))
+        // 自适应镜头单独打开时不能走虚拟多摄：虚拟相机没法强制指定某一颗物理镜头，
+        // 那样"按距离换镜头"根本落不了地，只能挂物理镜头由 adaptiveLens 决定。
+        XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: false, adaptive: true))
         XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: true))
     }
 }
