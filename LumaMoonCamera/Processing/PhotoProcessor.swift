@@ -111,7 +111,8 @@ actor PhotoProcessor {
                     source = try smoothUltraTele(
                         source,
                         amount: Self.ultraSmoothAmount(displayZoom: Double(options.displayZoom),
-                                                       noiseReduction: options.tuning.noiseReduction))
+                                                       noiseReduction: options.tuning.noiseReduction),
+                        level: options.tuning.ultraTeleSmoothLevel)
                 } else {
                     source = try denoiseSensorGrain(
                         source,
@@ -168,12 +169,12 @@ actor PhotoProcessor {
             effort = ProcessingEffort(overlap: effort.overlap,
                                       budgetScale: effort.budgetScale,
                                       sharpenGain: ultraTeleSmooth
-                                        ? max(0.2, min(0.92, effort.sharpenGain * 0.62))
+                                        ? max(0.18, min(0.92, effort.sharpenGain * 0.5))
                                         : min(0.92, effort.sharpenGain + 0.06),
                                       dualStageSharpen: false,
                                       highZoomPolish: true,
                                       detailMix: ultraTeleSmooth
-                                        ? min(0.92, effort.detailMix * 0.55)
+                                        ? min(0.92, effort.detailMix * 0.28)
                                         : min(0.92, effort.detailMix + 0.04))
         }
         // 模型条目自带的预设：精细 = 更密的分块重叠 + 双级锐化，快速 = 更少分块。两者都真实生效。
@@ -219,6 +220,21 @@ actor PhotoProcessor {
 
         progress(0.92)
         var finalImage = output
+        if ultraTeleSmooth {
+            // 超清之后的第二道：AI 超分本身会在平坦区"造"出一层高频颗粒，
+            // 所以 30× 以上在超清之后再按边缘掩膜做一次「只糊平坦区、轮廓不动」的混合。
+            // 这是"30× 以下很润、30× 以上像砂纸"的直接对症点：颗粒在平坦区被抹掉，
+            // 而线条、轮廓仍然保留原有锐度。失败就跳过，不阻断出片。
+            progress(0.925)
+            if let flattened = try? smoothFlatRegions(
+                finalImage,
+                level: options.tuning.ultraTeleSmoothLevel,
+                amount: Self.ultraSmoothAmount(displayZoom: Double(options.displayZoom),
+                                               noiseReduction: options.tuning.noiseReduction)
+            ) {
+                finalImage = flattened
+            }
+        }
         let requestedPixels = options.resolution.pixelCount
         if requestedPixels > output.width * output.height {
             progress(0.93)
@@ -228,7 +244,7 @@ actor PhotoProcessor {
             var upscaled: CGImage?
             var attempts = 0
             while upscaled == nil, attempts < 4 {
-                upscaled = try? resample(output, pixelCount: target)
+                upscaled = try? resample(finalImage, pixelCount: target)
                 if upscaled == nil {
                     attempts += 1
                     let reduced = max(48_000_000, target / 2)
@@ -268,7 +284,7 @@ actor PhotoProcessor {
             // A very large canvas can be granted and then fail inside the encoder. Retry once at a
             // smaller pixel count so the capture is still delivered.
             let shrinkTarget = min(200_000_000, max(48_000_000, requestedPixels / 2))
-            guard let shrunk = try? resample(output, pixelCount: shrinkTarget),
+            guard let shrunk = try? resample(finalImage, pixelCount: shrinkTarget),
                   let retried = try? encode(shrunk, jpeg: true, options: options, usedModel: didUseModel,
                                             syntheticMoon: synthesizedMoonTexture) else { throw error }
             finalImage = shrunk
@@ -415,27 +431,66 @@ actor PhotoProcessor {
 
     /// 超长焦（30× 以上）专用：先把颗粒整体抹平，再交回超分。
     /// 与 denoiseSensorGrain 的区别是它多了"轻微柔化"这一步——30× 以上真实像素本来就少，
-    /// 保下来的所谓"细节"几乎全是噪点，柔化 0.5–1.3px 换来干净画面才是要的效果。
-    private func smoothUltraTele(_ image: CGImage, amount: Double) throws -> CGImage {
+    /// 保下来的所谓"细节"几乎全是噪点，柔化换来干净画面才是要的效果。
+    /// v2.8 起强度由 `level`（设置里的平滑强度 0.3–1）真实参与，不再只是摆设：
+    /// 中值滤波跑两遍、降噪两轮都压到 sharpness 0、柔化半径随 level 走到约 2.9px。
+    private func smoothUltraTele(_ image: CGImage, amount: Double, level: Double = 0.85) throws -> CGImage {
         let a = max(0, min(1, amount))
-        guard a > 0.01 else { return image }
+        let l = max(0.3, min(1, level))
+        let s = min(1, a * (0.62 + 0.45 * l))
+        guard s > 0.01 else { return image }
         let extent = CGRect(x: 0, y: 0, width: image.width, height: image.height)
         var ci = CIImage(cgImage: image)
-        // 先拔孤立极值点（那一粒粒"芝麻"），再两轮亮度降噪，sharpness 全压到最低。
+        // 先拔孤立极值点（那一粒粒"芝麻"）。强档跑两遍：单个 3×3 中值对成片颗粒只剩一半效果，
+        // 两遍才能把"芝麻"连成的暗斑也一并拔掉。
         ci = ci.applyingFilter("CIMedianFilter")
+        if s > 0.35 {
+            ci = ci.applyingFilter("CIMedianFilter")
+        }
+        // 两轮亮度降噪，sharpness 全压到 0（宁可少一点结构，也不把噪点当细节保住）。
         ci = ci.applyingFilter("CINoiseReduction", parameters: [
-            "inputNoiseLevel": min(0.1, 0.06 + 0.04 * a),
-            "inputSharpness": 0.02
-        ])
-        ci = ci.applyingFilter("CINoiseReduction", parameters: [
-            "inputNoiseLevel": min(0.1, 0.08 + 0.02 * a),
+            "inputNoiseLevel": 0.1,
             "inputSharpness": 0.0
         ])
-        // 轻微柔化把残余颗粒糊到一起；半径随强度走，最大约 1.3px，不会糊成水彩。
-        ci = ci.applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 0.45 + 0.85 * a])
+        ci = ci.applyingFilter("CINoiseReduction", parameters: [
+            "inputNoiseLevel": 0.1,
+            "inputSharpness": 0.0
+        ])
+        // 柔化把残余颗粒糊到一起；半径随强度与 level 走，最大约 2.9px（源图空间）。
+        ci = ci.applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 0.6 + 2.3 * s])
         // 柔化后很轻地立一次结构，避免整幅发灰。
-        ci = ci.applyingFilter("CISharpenLuminance", parameters: [kCIInputSharpnessKey: 0.25 + 0.3 * a])
+        ci = ci.applyingFilter("CISharpenLuminance", parameters: [kCIInputSharpnessKey: 0.18 + 0.22 * s])
         guard let output = context.createCGImage(ci.cropped(to: extent), from: extent) else { return image }
+        return output
+    }
+
+    /// 超清之后的第二道降噪：按 `CIEdges` 生成的轮廓掩膜做混合——轮廓带保持超分后的锐度，
+    /// 平坦区（天空、墙面、纸面、虚化背景）换成高斯模糊版，颗粒直接消失。
+    /// 这是"高倍率颗粒多"最有效的一步：AI 超分在平坦区自己造出来的高频颗粒，只有超清后才能拿到。
+    private func smoothFlatRegions(_ image: CGImage, level: Double, amount: Double) throws -> CGImage {
+        let l = max(0.3, min(1, level))
+        let a = max(0, min(1, amount))
+        let s = min(1, a * (0.62 + 0.45 * l))
+        guard s > 0.05 else { return image }
+        let extent = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        let base = CIImage(cgImage: image)
+        // 平坦区用的模糊半径：输出画布空间，随强度 2.2–6.0px。只作用在没有轮廓的地方，
+        // 所以模糊半径可以比"全域柔化"更大而不会把线条糊掉。
+        let blurred = base.applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 2.2 + 3.8 * s])
+        // 轮廓掩膜：CIEdges → 去色 → 提对比 → 微膨胀 → 转成 alpha 掩膜。
+        var mask = base.applyingFilter("CIEdges", parameters: [kCIInputIntensityKey: 1.8])
+        mask = mask.applyingFilter("CIColorControls", parameters: [
+            kCIInputSaturationKey: 0,
+            kCIInputContrastKey: 2.6
+        ])
+        mask = mask.applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 2.0])
+        mask = mask.applyingFilter("CIColorClamp")
+        mask = mask.applyingFilter("CIMaskToAlpha")
+        let blended = base.applyingFilter("CIBlendWithMask", parameters: [
+            kCIInputBackgroundImageKey: blurred,
+            kCIInputMaskImageKey: mask
+        ])
+        guard let output = context.createCGImage(blended.cropped(to: extent), from: extent) else { return image }
         return output
     }
 
@@ -531,7 +586,7 @@ actor PhotoProcessor {
             case .macro: modeName = "super-macro"
             case .moon: modeName = "moon"
             }
-            let comment = "LumaMoonCamera | version=2.7 | mode=\(modeName) | model=\(options.model.id) | engine=\(usedModel ? "coreml" : "compatibility-fallback") | displayZoom=\(String(format: "%.3f", Double(options.displayZoom)))x | nativeZoom=\(String(format: "%.3f", Double(options.nativeZoom)))x | softwareCrop=\(String(format: "%.3f", Double(options.extraDigitalCrop)))x | output=\(image.width)x\(image.height) | frames=\(options.frameCount) | multiFrameFusion=\(options.frameCount > 1 ? (options.mode == .moon ? "moon-alignment-only" : "five-frame-average") : "off") | detail=\(options.model.isGenerative ? "estimated-generative" : "estimated-conservative") | detailLevel=\(Int(options.tuning.detailLevel * 100)) | effortLevel=\(Int(options.tuning.effortLevel * 100)) | sharpDenoise=\(options.tuning.sharpDenoiseEnabled ? "on" : "off") | order=denoise>edgeSharpen(masked)>superres>fineSharpen>detailFusion(edge-masked) | denoiseLevel=\(Int(options.tuning.noiseReduction * 100)) | edgeSharpen=\(Int(options.tuning.edgeSharpenLevel * 100)) | sharpenLevel=\(Int(options.tuning.sharpening * 100)) | detailMix=\(Int(options.tuning.detailMixLevel * 100)) | highZoomEdgeBoost=\(options.tuning.highZoomEdgeBoost ? "on" : "off") | highZoomEIS=\(options.tuning.highZoomEISEnabled ? "on" : "off") | ultraTeleSmooth=\(options.tuning.ultraTeleSmoothEnabled ? "on" : "off")@zoom>=30 | backupRetained=\(options.tuning.keepAlbumCopyEnabled ? "album-copy-final-export" : "false") | moonRelief=\(syntheticMoon ? "synthetic-procedural-not-sensor-data" : "none")"
+            let comment = "LumaMoonCamera | version=2.8 | mode=\(modeName) | model=\(options.model.id) | engine=\(usedModel ? "coreml" : "compatibility-fallback") | displayZoom=\(String(format: "%.3f", Double(options.displayZoom)))x | nativeZoom=\(String(format: "%.3f", Double(options.nativeZoom)))x | softwareCrop=\(String(format: "%.3f", Double(options.extraDigitalCrop)))x | output=\(image.width)x\(image.height) | frames=\(options.frameCount) | multiFrameFusion=\(options.frameCount > 1 ? (options.mode == .moon ? "moon-alignment-only" : "five-frame-average") : "off") | detail=\(options.model.isGenerative ? "estimated-generative" : "estimated-conservative") | detailLevel=\(Int(options.tuning.detailLevel * 100)) | effortLevel=\(Int(options.tuning.effortLevel * 100)) | sharpDenoise=\(options.tuning.sharpDenoiseEnabled ? "on" : "off") | order=denoise>edgeSharpen(masked)>superres>fineSharpen>detailFusion(edge-masked) | denoiseLevel=\(Int(options.tuning.noiseReduction * 100)) | edgeSharpen=\(Int(options.tuning.edgeSharpenLevel * 100)) | sharpenLevel=\(Int(options.tuning.sharpening * 100)) | detailMix=\(Int(options.tuning.detailMixLevel * 100)) | highZoomEdgeBoost=\(options.tuning.highZoomEdgeBoost ? "on" : "off") | highZoomEIS=\(options.tuning.highZoomEISEnabled ? "on" : "off") | ultraTeleSmooth=\(options.tuning.ultraTeleSmoothEnabled ? "on" : "off")@zoom>=30 | ultraTeleSmoothLevel=\(Int(options.tuning.ultraTeleSmoothLevel * 100)) | postSuperresFlatSmooth=\(options.tuning.ultraTeleSmoothEnabled && options.displayZoom >= 30 ? "edge-masked" : "off") | autoRotateCapture=\(options.tuning.autoRotatePhotoEnabled ? "device-pose" : "fixed-portrait") | backupRetained=\(options.tuning.keepAlbumCopyEnabled ? "album-copy-final-export" : "false") | moonRelief=\(syntheticMoon ? "synthetic-procedural-not-sensor-data" : "none")"
 
             var metadata = options.sourceMetadata
             var tiff = metadata[kCGImagePropertyTIFFDictionary as String] as? [String: Any] ?? [:]
