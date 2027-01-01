@@ -795,3 +795,45 @@ final class CameraLogicTests: XCTestCase {
         XCTAssertEqual(decoded.noiseReduction, 0.6, accuracy: 0.0001)
     }
 }
+
+/// v2.8：30× 以上的"超清之后再抹平坦区"与"识别拍摄方向自动旋转"必须有可核验的默认值和存档兼容性。
+final class CaptureDirectionAndUltraSmoothTests: XCTestCase {
+    func testAutoRotateIsOnByDefault() {
+        // 用户要求"识别拍照方向，自动旋转照片"：默认必须是开的，装完直接生效。
+        XCTAssertTrue(CaptureTuning().autoRotatePhotoEnabled)
+    }
+
+    func testLegacyV27SettingsWithoutAutoRotateDecodeWithDefaultOn() throws {
+        // 模拟 v2.7 落盘的设置：既没有 autoRotatePhotoEnabled，也没有 ultraTeleSmoothLevel。
+        let legacy = """
+        {"exposureBias":-0.3,"manualExposureEnabled":false,"iso":100,"shutterSeconds":0.008,
+         "whiteBalanceKelvin":5500,"manualWhiteBalanceEnabled":false,"focusPosition":0.85,
+         "manualFocusEnabled":false,"sharpening":0.4,"noiseReduction":0.6,
+         "jpegInsteadOfHEIF":false,"detailLevel":0.55,"effortLevel":0.5,
+         "edgeSharpenLevel":0.7,"highZoomEdgeBoost":true,"sharpDenoiseEnabled":true,
+         "highZoomEISEnabled":true,"multiFrameFusionEnabled":false,
+         "ultraTeleSmoothEnabled":true,"keepAlbumCopyEnabled":true,
+         "realtimeSuperResEnabled":true,"detailMixLevel":0.55}
+        """
+        let decoded = try JSONDecoder().decode(CaptureTuning.self, from: Data(legacy.utf8))
+        XCTAssertTrue(decoded.autoRotatePhotoEnabled, "老设置升级后默认开启方向识别")
+        XCTAssertEqual(decoded.ultraTeleSmoothLevel, 0.85, accuracy: 0.0001, "缺字段按默认平滑强度补齐")
+    }
+
+    func testAutoRotateAndSmoothLevelSurviveRoundTrip() throws {
+        var tuning = CaptureTuning()
+        tuning.autoRotatePhotoEnabled = false
+        tuning.ultraTeleSmoothLevel = 0.62
+        let data = try JSONEncoder().encode(tuning)
+        let decoded = try JSONDecoder().decode(CaptureTuning.self, from: data)
+        XCTAssertFalse(decoded.autoRotatePhotoEnabled, "关掉方向识别必须被记住，不能下次又自己打开")
+        XCTAssertEqual(decoded.ultraTeleSmoothLevel, 0.62, accuracy: 0.0001)
+    }
+
+    func testSmoothLevelIsAcceptedByInitializer() {
+        let tuning = CaptureTuning(ultraTeleSmoothLevel: 1.0, autoRotatePhotoEnabled: false)
+        XCTAssertEqual(tuning.ultraTeleSmoothLevel, 1.0, accuracy: 0.0001)
+        XCTAssertFalse(tuning.autoRotatePhotoEnabled)
+        XCTAssertTrue(tuning.ultraTeleSmoothEnabled, "平滑开关本身仍然默认开")
+    }
+}
