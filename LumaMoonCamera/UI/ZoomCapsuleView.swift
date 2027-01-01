@@ -69,6 +69,7 @@ struct ZoomCapsuleView: View {
                             holdBase = readBase()
                             holdStartZoom = holdBase
                             driver.forceReadout(holdBase)
+                            CameraHaptics.zoomTick()
                             // 长按：把轮盘叫出来只做显示，变焦靠在这条长椭圆上左右滑。
                             onExpand(true)
                             onHoldActive(true)

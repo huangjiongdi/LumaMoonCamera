@@ -159,6 +159,7 @@ struct ZoomRingView: View {
 
     private func jump(to stop: CGFloat) {
         update(stop)
+        CameraHaptics.zoomTick()
         onCommit(localZoom)
     }
 
