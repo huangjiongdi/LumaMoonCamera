@@ -31,7 +31,7 @@ enum PreviewTransform {
                      roll: CGFloat,
                      size: CGSize,
                      maxScale: CGFloat = scaleRange.upperBound,
-                     motionLimit: CGFloat = motionLimitHardCap) -> CGAffineTransform {
+                     motionLimit: CGFloat = PreviewTransform.motionLimit) -> CGAffineTransform {
         let clampedScale = min(maxScale, max(scaleRange.lowerBound, scale))
         let limit = min(motionLimitHardCap, max(0, motionLimit))
         let mx = min(limit, max(-limit, motion.x))
@@ -129,7 +129,7 @@ final class PreviewUIView: UIView {
                         motion: CGPoint = .zero,
                         roll: CGFloat = 0,
                         maxScale: CGFloat = PreviewTransform.maxZoomScale,
-                        motionLimit: CGFloat = PreviewTransform.motionLimitHardCap) {
+                        motionLimit: CGFloat = PreviewTransform.motionLimit) {
         let clamped = min(maxScale, max(PreviewTransform.scaleRange.lowerBound, scale))
         let moved = abs(clamped - appliedPreviewScale) > 0.0005
             || abs(motion.x - appliedMotion.x) > 0.0005

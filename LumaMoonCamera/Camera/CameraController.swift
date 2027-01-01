@@ -909,7 +909,9 @@ final class CameraController: NSObject, ObservableObject {
         let gain = stabilising ? CGFloat(profile.gain(displayZoom: displayZoom)) : 0
         // 要平移就得先放大出余量：否则反推位移会把画面推出取景框、四周露黑边。
         // 余量取"本档最大抵消量"，最多 18%（硬顶），倍率越高余量也随之变大。
-        let maxOffset = CGFloat(profile.limit) * gain
+        // 抵消幅度按"本档上限"直接生效，不再乘增益打折：5× 的 gain 本来就只有 1 左右，
+        // 再乘一遍会让"超强"档在低倍率和"轻微"档拉不开差距——五档就成了摆设。
+        let maxOffset = CGFloat(profile.limit) * max(1, gain)
         let room = min(PreviewTransform.motionLimitHardCap, max(0, maxOffset))
         let steadyScale = currentPreviewScale * (1 + 2 * room)
         previewView?.applyZoomScale(

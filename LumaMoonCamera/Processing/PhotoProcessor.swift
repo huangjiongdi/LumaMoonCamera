@@ -37,27 +37,25 @@ actor PhotoProcessor {
         if options.mode == .moon {
             progress(0.08)
             let frames = Array(decoded.prefix(3))
-            if let moon = moonProcessor.process(images: frames, priority: options.moonPhasePriority) {
+            if let moon = moonProcessor.process(images: frames, priority: options.moonPhasePriority,
+                                                clarity: options.tuning.moonClarity) {
                 decoded = [moon.image]
                 synthesizedMoonTexture = moon.textureSynthesized
                 moonPhaseNote = moon.phase.summary
-                if !moon.moonDetected {
-                    warning = "未稳定识别月面，已保留原构图并完成增强"
-                } else if moon.framesFused > 1, moon.discRegistered {
-                    warning = "已按圆形光源圆心与半径对齐融合 \(moon.framesFused) 帧"
-                } else if moon.framesFused > 1 {
-                    warning = "已平移对齐融合 \(moon.framesFused) 帧"
+                let clarityTitle = options.tuning.moonClarity.title
+                if moon.moonDetected {
+                    warning = "已识别圆形光源，成片为纯黑底 + 一整轮满月（\(clarityTitle)母版）"
                 } else {
-                    warning = "仅单帧可用，未做三帧融合"
+                    warning = "未拟合到清晰圆边，仍按满月出图：纯黑底 + 一整轮满月（\(clarityTitle)母版）"
+                }
+                if moon.framesFused > 1, moon.discRegistered {
+                    warning = [warning, "已按圆心与半径对齐融合 \(moon.framesFused) 帧"].compactMap { $0 }.joined(separator: "；")
                 }
             } else {
-                warning = "月面融合失败，已用单帧继续处理"
-            }
-            if let moonPhaseNote {
-                warning = [warning, "月相 \(moonPhaseNote)"].compactMap { $0 }.joined(separator: "；")
+                warning = "月面合成失败，已用单帧继续处理"
             }
             if synthesizedMoonTexture {
-                warning = [warning, "月面环形山与月海纹理由内置月面贴图按相位合成（模拟效果，不是相机记录的真实细节）"]
+                warning = [warning, "月面纹理取自内置\(options.tuning.moonClarity.title)母版（模拟效果，不是相机记录的真实月面）"]
                     .compactMap { $0 }.joined(separator: "；")
             }
         } else if options.frameCount > 1 {
@@ -681,7 +679,7 @@ actor PhotoProcessor {
             case .macro: modeName = "super-macro"
             case .moon: modeName = "moon"
             }
-            let comment = "LumaMoonCamera | version=11.2 | mode=\(modeName) | model=\(options.model.id) | engine=\(usedModel ? "coreml" : "compatibility-fallback") | displayZoom=\(String(format: "%.3f", Double(options.displayZoom)))x | nativeZoom=\(String(format: "%.3f", Double(options.nativeZoom)))x | softwareCrop=\(String(format: "%.3f", Double(options.extraDigitalCrop)))x | output=\(image.width)x\(image.height) | frames=\(options.frameCount) | multiFrameFusion=\(options.frameCount > 1 ? (options.mode == .moon ? "moon-alignment-only" : "five-frame-average") : "off") | detail=\(options.model.isGenerative ? "estimated-generative" : "estimated-conservative") | detailLevel=\(Int(options.tuning.detailLevel * 100)) | effortLevel=\(Int(options.tuning.effortLevel * 100)) | sharpDenoise=\(options.tuning.sharpDenoiseEnabled ? "on" : "off") | order=denoise>edgeSharpen(masked)>superres>fineSharpen>detailFusion(edge-masked) | denoiseLevel=\(Int(options.tuning.noiseReduction * 100)) | edgeSharpen=\(Int(options.tuning.edgeSharpenLevel * 100)) | sharpenLevel=\(Int(options.tuning.sharpening * 100)) | detailMix=\(Int(options.tuning.detailMixLevel * 100)) | highZoomEdgeBoost=\(options.tuning.highZoomEdgeBoost ? "on" : "off") | highZoomEIS=\(options.tuning.highZoomEISEnabled ? "on" : "off") | ultraTeleSmooth=\(options.tuning.ultraTeleSmoothEnabled ? "on" : "off")@zoom>=30 | ultraTeleSmoothLevel=\(Int(options.tuning.ultraTeleSmoothLevel * 100)) | postSuperresFlatSmooth=\(options.tuning.ultraTeleSmoothEnabled && options.displayZoom >= 30 ? "edge-masked" : "off") | tileSeamBlend=overlap-crossfade+luma-match | antiAliasStairSteps=blur0.55+unsharp1.3@0.09(@zoom>=25) | autoRotateCapture=\(options.tuning.autoRotatePhotoEnabled ? "device-pose" : "fixed-portrait") | captureAngle=\(options.captureAngle) | frame=\(options.captureAngle % 180 != 0 ? "portrait" : "landscape") | backupRetained=\(options.tuning.keepAlbumCopyEnabled ? "album-copy-final-export" : "false") | moonRelief=\(syntheticMoon ? "library-phase-synthesis-not-sensor-data" : "none") | moonPhase=\(moonPhase ?? "none") | moonPhasePriority=\(options.moonPhasePriority.rawValue) | stabilizationLevel=\(options.stabilizationLevel.title) | stabilizationGain=\(String(format: "%.2f", Double(options.stabilizationLevel.profile.gain(displayZoom: options.displayZoom)))) | moonReliefMode=full-disc-single-texture"
+            let comment = "LumaMoonCamera | version=11.3 | mode=\(modeName) | model=\(options.model.id) | engine=\(usedModel ? "coreml" : "compatibility-fallback") | displayZoom=\(String(format: "%.3f", Double(options.displayZoom)))x | nativeZoom=\(String(format: "%.3f", Double(options.nativeZoom)))x | softwareCrop=\(String(format: "%.3f", Double(options.extraDigitalCrop)))x | output=\(image.width)x\(image.height) | frames=\(options.frameCount) | multiFrameFusion=\(options.frameCount > 1 ? (options.mode == .moon ? "moon-alignment-only" : "five-frame-average") : "off") | detail=\(options.model.isGenerative ? "estimated-generative" : "estimated-conservative") | detailLevel=\(Int(options.tuning.detailLevel * 100)) | effortLevel=\(Int(options.tuning.effortLevel * 100)) | sharpDenoise=\(options.tuning.sharpDenoiseEnabled ? "on" : "off") | order=denoise>edgeSharpen(masked)>superres>fineSharpen>detailFusion(edge-masked) | denoiseLevel=\(Int(options.tuning.noiseReduction * 100)) | edgeSharpen=\(Int(options.tuning.edgeSharpenLevel * 100)) | sharpenLevel=\(Int(options.tuning.sharpening * 100)) | detailMix=\(Int(options.tuning.detailMixLevel * 100)) | highZoomEdgeBoost=\(options.tuning.highZoomEdgeBoost ? "on" : "off") | highZoomEIS=\(options.tuning.highZoomEISEnabled ? "on" : "off") | ultraTeleSmooth=\(options.tuning.ultraTeleSmoothEnabled ? "on" : "off")@zoom>=30 | ultraTeleSmoothLevel=\(Int(options.tuning.ultraTeleSmoothLevel * 100)) | postSuperresFlatSmooth=\(options.tuning.ultraTeleSmoothEnabled && options.displayZoom >= 30 ? "edge-masked" : "off") | tileSeamBlend=overlap-crossfade+luma-match | antiAliasStairSteps=blur0.55+unsharp1.3@0.09(@zoom>=25) | autoRotateCapture=\(options.tuning.autoRotatePhotoEnabled ? "device-pose" : "fixed-portrait") | captureAngle=\(options.captureAngle) | frame=\(options.captureAngle % 180 != 0 ? "portrait" : "landscape") | backupRetained=\(options.tuning.keepAlbumCopyEnabled ? "album-copy-final-export" : "false") | moonRelief=\(syntheticMoon ? "library-full-disc-synthesis-not-sensor-data" : "none") | moonClarity=\(options.tuning.moonClarity.rawValue) | moonPhase=full-disc | moonBackdrop=black | stabilizationLevel=\(options.stabilizationLevel.title) | stabilizationGain=\(String(format: "%.2f", Double(options.stabilizationLevel.profile.gain(displayZoom: options.displayZoom)))) | moonReliefMode=black-backdrop-full-disc | moonPhasePriority=\(options.moonPhasePriority.rawValue)"
 
             var metadata = options.sourceMetadata
             var tiff = metadata[kCGImagePropertyTIFFDictionary as String] as? [String: Any] ?? [:]

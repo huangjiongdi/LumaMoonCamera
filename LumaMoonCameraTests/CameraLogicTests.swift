@@ -1417,7 +1417,7 @@ final class StabilizationLevelTests: XCTestCase {
         for (a, b) in zip(profiles, profiles.dropFirst()) {
             XCTAssertLessThan(a.limit, b.limit, "抵消上限必须逐档变强")
             XCTAssertLessThan(a.smoothing, b.smoothing, "低通系数必须逐档跟得更紧")
-            XCTAssertLessThan(a.deadband, b.deadband, "死区必须逐档变小")
+            XCTAssertGreaterThan(a.deadband, b.deadband, "死区必须逐档变小")
             XCTAssertGreaterThan(a.follow, b.follow, "构图跟手必须逐档变慢（锁得更紧）")
             XCTAssertLessThan(a.baseGain, b.baseGain)
             XCTAssertLessThan(a.gainCap, b.gainCap)
@@ -1448,7 +1448,8 @@ final class StabilizationLevelTests: XCTestCase {
         object.removeValue(forKey: "stabilizationLevel")
         let data = try JSONSerialization.data(withJSONObject: object)
         let decoded = try JSONDecoder().decode(CaptureTuning.self, from: data)
-        XCTAssertEqual(decoded.stabilizationLevel, .normal)
+        // v11.3 起出厂默认是「中等」：5× 长焦本身把抖动放大，默认档要能压住再让用户往下调。
+        XCTAssertEqual(decoded.stabilizationLevel, .medium)
     }
 
     func testOldMoonPhasePrioritySettingsStillDecode() throws {

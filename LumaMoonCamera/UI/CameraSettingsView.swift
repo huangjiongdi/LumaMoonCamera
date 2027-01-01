@@ -144,16 +144,16 @@ struct CameraSettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                Section("月面纹理（v11.2 起固定满月）") {
-                    Text("超级月亮不再识别月相：无论对着真月亮、路灯还是室内圆灯，成片一律是一整轮满月——内置满月贴图按圆形光源的圆心与半径贴满整盘，再跑一遍环形山锐化与 AI 超清。拟合不到清晰圆边时（云遮、过曝、手抖糊成团）就按整幅画面贴一轮满月，不会退回原图交差。")
+                Section("月面纹理（v11.3 起：纯黑底 + 一整轮满月）") {
+                    Text("超级月亮不再识别月相，也不再往原画面上叠贴图。按下快门后直接新建一张纯黑画布，在正中画一整轮直径占短边 92% 的满月：路灯的高光溢出、天空渐变、传感器偏色全都不参与成片，所以月亮只有一个颜色、背景是纯黑。只要画面里有圆形光源就出月亮，圆灯、圆盘灯、天花板灯都算；连圆边都拟合不到（云遮、过曝、手抖糊成团）也照样按满月出图，不会退回原图交差。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("颜色统一：月盘按中性灰白重写（RGB 三个通道同一个值），传感器白平衡留在暗部的蓝紫边、月海的黄绿色块全部抹掉，整轮月亮只有一个颜色。")
+                    Text("颜色统一：月面按中性灰白重写（RGB 三个通道同一个值），暗部不会再有蓝紫边、月海不会泛黄绿。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("环形山：贴图后先做两级 unsharp（大半径立月海边界、小半径立环形山壁）再加对比 1.14，然后交给超分模型放大。贴图是模拟纹理，不是传感器记录的真实环形山，EXIF 里照实标了 library-phase。")
+                    Text("环形山：标准档走单级偏柔的两级 unsharp（1.9/0.42 + 1.0/0.30，对比 1.08），超高清档压到 2.4/0.60 + 1.2/0.45、对比 1.16，再交给超分模型放大。母版是内置月面纹理，属于模拟效果、不是这台设备的传感器记录，EXIF 里照实标了 library-full-disc-synthesis-not-sensor-data。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -263,9 +263,23 @@ struct CameraSettingsView: View {
                             ForEach(camera.mode.resolutions) { Text($0.title).tag($0) }
                         }
                         .pickerStyle(.segmented)
-                        Text("超级月亮只出 12MP 与 24MP：三帧对齐、月面增强和长焦裁切都吃内存，再往上只是纯上采样，不会多出任何真实月面信息。")
+                        Text("超级月亮有 12MP / 24MP / 48MP 三档。月盘是内置母版画出来的，48MP 画布能让环形山壁吃下超清的锐化增益，不是把传感器像素硬拉大。")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Picker("月亮清晰度", selection: Binding(
+                            get: { camera.tuning.moonClarity },
+                            set: { camera.tuning.moonClarity = $0 }
+                        )) {
+                            ForEach(MoonClarity.allCases) { clarity in
+                                Text(clarity.title).tag(clarity)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        Text("两档用的是两张不同的内置月面母版，不是同一张图改滑杆。标准：柔和、颗粒轻，随手拍最自然；超高清：月海与环形山壁更密更硬，成片最锐。当前：\(camera.tuning.moonClarity.title)——\(camera.tuning.moonClarity.detail)。")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
 

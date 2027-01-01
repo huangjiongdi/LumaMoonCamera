@@ -46,12 +46,13 @@ enum CaptureMode: Int, CaseIterable, Identifiable {
         }
     }
 
-    /// 每个模式允许的输出像素档。超级月亮只有 12MP 与 24MP：它的三帧对齐、程序化月面
-    /// 和长焦裁切都吃内存，再往上加档只会变成纯上采样，不增加任何真实月面信息。
+    /// 每个模式允许的输出像素档。超级月亮 v11.3 起加入 48MP：月盘是内置月面母版直接绘制的
+    /// 矢量级合成（不是把传感器像素硬拉大），48MP 画布能让环形山壁吃下超清的锐化增益，
+    /// 又不至于像 100MP 那样只把同一张贴图铺得更开。
     /// 超级微距走超广角 12MP 母版，输出档从 12MP 一直到 200MP。
     var resolutions: [OutputResolution] {
         switch self {
-        case .moon: return [.mp12, .mp24]
+        case .moon: return [.mp12, .mp24, .mp48]
         case .superPixel: return OutputResolution.superPixel
         case .macro: return OutputResolution.macro
         case .photo: return OutputResolution.standard
@@ -276,6 +277,45 @@ struct SuperResolutionModelDefinition: Identifiable, Hashable {
     static let superPixelDefault = superPixelModels.first { $0.baseID == "RealESRGAN_Compact" } ?? superPixelModels[0]
 }
 
+/// 月亮清晰度：两档各用一张内置月面母版，不是同一张图改个滑杆。
+///
+/// - `standard`：柔和、接近肉眼/小口径望远镜的观感，手持随手拍最自然；
+/// - `ultra`：月海边界与环形山壁的纹理更密更硬，成片再叠两级 unsharp，细节最足。
+///
+/// 两档的对比拉伸窗口也不同：ultra 母版本身对比更高，窗口收窄一点才不会把月海压成死黑。
+enum MoonClarity: String, CaseIterable, Identifiable, Codable {
+    case standard
+    case ultra
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .standard: return "标准"
+        case .ultra: return "超高清"
+        }
+    }
+    var detail: String {
+        switch self {
+        case .standard: return "内置标准月面母版，质感柔、颗粒轻，随手拍最自然"
+        case .ultra: return "内置超高清月面母版，月海与环形山壁更密更硬，成片最锐"
+        }
+    }
+    /// 内置 PNG 的文件名（Resources/Moon 下）。
+    var textureName: String {
+        switch self {
+        case .standard: return "moonStandard"
+        case .ultra: return "moonUltra"
+        }
+    }
+    /// 贴图 → 亮度的对比拉伸窗口：低端、跨度、gamma。
+    var contrastWindow: (low: Double, span: Double, gamma: Double) {
+        switch self {
+        case .standard: return (0.05, 0.72, 0.80)
+        case .ultra: return (0.08, 0.66, 0.70)
+        }
+    }
+}
+
 /// 5× 以上的手持防抖档位。五档不是摆设：每档都直接改三处真实参数——
 /// 姿态补偿的跟随速度、单帧最大抵消幅度、以及"构图跟手"的时间常数，
 /// 再由倍率换算成预览与成片共用的补偿增益。档位越高，抵得越快、幅度越大，
@@ -427,9 +467,12 @@ struct CaptureTuning: Equatable, Codable {
     /// 月面形状的优先权：v11.2 起超级月亮一律按满月出图，识别已停用。
     /// 字段保留只为兼容「记忆模式」里旧版本落盘的设置，不再影响任何输出。
     var moonPhasePriority: MoonPhasePriority = .captured
-    /// 5× 以上手持防抖档位（轻微 / 标准 / 正常 / 中等 / 超强）。默认「正常」：
-    /// 5× 起就生效，每档改的是真实的姿态补偿参数，不是显示用标签。
-    var stabilizationLevel: StabilizationLevel = .normal
+    /// 5× 以上手持防抖档位（轻微 / 标准 / 正常 / 中等 / 超强）。默认「中等」：
+    /// 5× 起长焦本身就放大抖动，v11.3 把出厂默认从「正常」提到「中等」（抵消上限 8.5%），
+    /// 想更自然可以手动降到「轻微/标准」——五档改的都是真实姿态补偿参数，不是显示用标签。
+    var stabilizationLevel: StabilizationLevel = .medium
+    /// 月亮清晰度（标准 / 超高清），各用一张内置月面母版。
+    var moonClarity: MoonClarity = .ultra
 
     /// 全默认参数 init：既能写 `CaptureTuning()`，也能按名字挑几项覆盖（预览、图库回处理、测试都在用）。
     init(exposureBias: Float = -0.3,
@@ -461,7 +504,8 @@ struct CaptureTuning: Equatable, Codable {
          realtimeSuperResModelID: String = "",
          detailMixLevel: Double = 0.55,
          moonPhasePriority: MoonPhasePriority = .captured,
-         stabilizationLevel: StabilizationLevel = .normal) {
+         stabilizationLevel: StabilizationLevel = .medium,
+         moonClarity: MoonClarity = .ultra) {
         self.exposureBias = exposureBias
         self.manualExposureEnabled = manualExposureEnabled
         self.iso = iso
@@ -492,6 +536,7 @@ struct CaptureTuning: Equatable, Codable {
         self.detailMixLevel = detailMixLevel
         self.moonPhasePriority = moonPhasePriority
         self.stabilizationLevel = stabilizationLevel
+        self.moonClarity = moonClarity
     }
 }
 
@@ -504,7 +549,7 @@ extension CaptureTuning {
         case sharpDenoiseEnabled, highZoomEISEnabled, multiFrameFusionEnabled
         case ultraTeleSmoothEnabled, ultraTeleSmoothLevel, keepAlbumCopyEnabled
         case realtimeSuperResEnabled, realtimeSuperResModelID, autoRotatePhotoEnabled
-        case nonlinearZoomEnabled, adaptiveLensEnabled, extremeStabilizationEnabled
+        case nonlinearZoomEnabled, adaptiveLensEnabled, extremeStabilizationEnabled, moonClarity
         case detailMixLevel, moonPhasePriority, stabilizationLevel
     }
 
@@ -557,6 +602,8 @@ extension CaptureTuning {
         moonPhasePriority = priorityRaw.flatMap(MoonPhasePriority.init(rawValue:)) ?? base.moonPhasePriority
         let levelRaw = (try? container.decodeIfPresent(Int.self, forKey: .stabilizationLevel)) ?? nil
         stabilizationLevel = levelRaw.flatMap(StabilizationLevel.init(rawValue:)) ?? base.stabilizationLevel
+        let clarityRaw = (try? container.decodeIfPresent(String.self, forKey: .moonClarity)) ?? nil
+        moonClarity = clarityRaw.flatMap(MoonClarity.init(rawValue:)) ?? base.moonClarity
     }
 
     func encode(to encoder: Encoder) throws {
@@ -591,6 +638,7 @@ extension CaptureTuning {
         try container.encode(detailMixLevel, forKey: .detailMixLevel)
         try container.encode(moonPhasePriority.rawValue, forKey: .moonPhasePriority)
         try container.encode(stabilizationLevel.rawValue, forKey: .stabilizationLevel)
+        try container.encode(moonClarity.rawValue, forKey: .moonClarity)
     }
 }
 

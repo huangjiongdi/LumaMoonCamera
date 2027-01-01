@@ -8,17 +8,31 @@ import ImageIO
 /// 月相本来就是球面被定向照亮的投影，这样任意日期、任意识别结果都能得到精确对应的形状，
 /// 不会出现「库里的相位和今天对不上」的问题。
 enum MoonPhaseLibrary {
+    /// 旧调用点的默认母版名，保留兼容。
     static let textureName = "moonDisc"
 
-    private static var cache: (pixels: [UInt8], size: Int)?
+    /// 按档位缓存：标准与超高清各一张 1024² 的灰度索引，切换档位不需要重新解包
+    /// （两张合计约 8MB，相机进程里可以常驻）。
+    private static var caches: [String: (pixels: [UInt8], size: Int)] = [:]
     private static let lock = NSLock()
 
     /// RGBA 像素，行 0 = 底部（与 CGContext 的位图方向一致），边长 1024。
-    static func disc() -> (pixels: [UInt8], size: Int)? {
+    static func disc(clarity: MoonClarity = .ultra) -> (pixels: [UInt8], size: Int)? {
         lock.lock()
         defer { lock.unlock() }
-        if let cache { return cache }
-        guard let image = loadTexture() else { return nil }
+        let key = clarity.textureName
+        if let cached = caches[key] { return cached }
+        guard let image = loadTexture(named: clarity.textureName) else {
+            // 该档位素材缺失时退回旧满月母版，绝不让成片落回原图。
+            if clarity != .ultra, let fallback = caches[MoonClarity.ultra.textureName] { return fallback }
+            if let image = loadTexture(named: "moonDisc") { return rasterize(image, key: "moonDisc") }
+            return nil
+        }
+        return rasterize(image, key: key)
+    }
+
+    /// 把一张母版画进 1024² 的 RGBA 画布并缓存。
+    private static func rasterize(_ image: CGImage, key: String) -> (pixels: [UInt8], size: Int)? {
         let size = 1024
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
               let context = CGContext(data: nil, width: size, height: size,
@@ -34,18 +48,19 @@ enum MoonPhaseLibrary {
             guard let base = destination.baseAddress else { return }
             base.update(from: source, count: size * size * 4)
         }
-        cache = (pixels, size)
-        return cache
+        let result = (pixels, size)
+        caches[key] = result
+        return result
     }
 
     static var isAvailable: Bool { disc() != nil }
 
-    private static func loadTexture() -> CGImage? {
+    private static func loadTexture(named: String) -> CGImage? {
         let bundle = Bundle.main
         let candidates = [
-            bundle.url(forResource: textureName, withExtension: "png"),
-            bundle.url(forResource: textureName, withExtension: "png", subdirectory: "Moon"),
-            bundle.url(forResource: textureName, withExtension: "png", subdirectory: "Resources/Moon")
+            bundle.url(forResource: named, withExtension: "png"),
+            bundle.url(forResource: named, withExtension: "png", subdirectory: "Moon"),
+            bundle.url(forResource: named, withExtension: "png", subdirectory: "Resources/Moon")
         ].compactMap { $0 }
         for url in candidates {
             guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
@@ -143,6 +158,90 @@ enum MoonPhaseRenderer {
             }
         }
         return true
+    }
+
+    /// 纯黑底 + 一整轮满月：v11.3 超级月亮的成片合成。
+    ///
+    /// 用户的要求是「拍摄圆形光源直接变成月亮贴图，纯黑背景覆盖原图，再在黑色背景上放月亮照片」。
+    /// 所以这里不再把贴图混进原画面（那会留下路灯的高光溢出、天空的渐变和传感器偏色），
+    /// 而是**新建一张纯黑画布**，只在正中画一轮直径 = 短边 × `diameterRatio` 的满月：
+    /// 原图像素一个都不参与，月亮就是一个颜色、一整轮、背景纯黑。
+    ///
+    /// - Parameters:
+    ///   - diameterRatio: 月盘直径占画面短边的比例。默认 0.92——"一整个圆月亮"，四周留一圈黑边。
+    ///   - strength: 贴图在月盘内的覆盖强度，默认 0.99（留 1% 防止边缘出现硬切口）。
+    static func renderFullDisc(width: Int,
+                               height: Int,
+                               clarity: MoonClarity,
+                               diameterRatio: Double = 0.92,
+                               strength: Double = 0.99) -> CGImage? {
+        guard width > 16, height > 16,
+              let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let texture = MoonPhaseLibrary.disc(clarity: clarity),
+              let context = CGContext(data: nil, width: width, height: height,
+                                      bitsPerComponent: 8, bytesPerRow: width * 4,
+                                      space: space,
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        else { return nil }
+        // CGContext(data: nil) 拿到的是未初始化内存，必须自己刷黑，否则背景是噪点。
+        context.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        guard let data = context.data else { return nil }
+
+        let side = Double(min(width, height))
+        let radius = side * max(0.2, min(1.0, diameterRatio)) / 2
+        let cx = Double(width) / 2
+        let cy = Double(height) / 2
+        let feather = max(1.2, radius * 0.018)
+        let window = clarity.contrastWindow
+        let texturePixels = texture.pixels
+        let textureSize = texture.size
+        let clampedStrength = max(0, min(1, strength))
+        let pixels = data.bindMemory(to: UInt8.self, capacity: width * height * 4)
+
+        let xStart = max(0, Int(cx - radius - feather) - 1)
+        let xEnd = min(width, Int(cx + radius + feather) + 2)
+        let yStart = max(0, Int(cy - radius - feather) - 1)
+        let yEnd = min(height, Int(cy + radius + feather) + 2)
+
+        for y in yStart..<yEnd {
+            let dy = (Double(y) + 0.5 - cy) / radius
+            for x in xStart..<xEnd {
+                let dx = (Double(x) + 0.5 - cx) / radius
+                let r2 = dx * dx + dy * dy
+                guard r2 < 1.0 else { continue }
+                let distance = r2.squareRoot()
+                // 边缘按距离线性淡出到 0：贴图本身是硬圆边，这里补一层羽化，
+                // 否则 48MP 画布上会出现锯齿状的月盘轮廓。
+                let mask = min(1, max(0, (1 - distance) * radius / feather))
+                guard mask > 0.01 else { continue }
+
+                let u = 0.5 + dx * 0.5
+                let v = 0.5 + dy * 0.5
+                let tx = min(textureSize - 1, max(0, Int(u * Double(textureSize))))
+                let ty = min(textureSize - 1, max(0, Int(v * Double(textureSize))))
+                let texIndex = (ty * textureSize + tx) * 4
+                // 三通道取平均 → 灰度：母版若有轻微偏色，成片里也不会出现色块。
+                let texValue = (Double(texturePixels[texIndex])
+                                + Double(texturePixels[texIndex + 1])
+                                + Double(texturePixels[texIndex + 2])) / (3.0 * 255.0)
+                // 贴图外切圆之外是纯黑，这里按素材值做一道闸门，
+                // 避免把贴图的方形黑角当成"很暗的月面"写出一条灰环。
+                let gate = min(1, max(0, texValue / 0.03))
+                guard gate > 0.01 else { continue }
+                let shaped = min(1, max(0, (texValue - window.low) / window.span))
+                let relief = pow(shaped, window.gamma)
+                // 边缘减光：真实满月边界的亮度本来就低于中心，保留这一点才不像贴纸。
+                let limb = 0.86 + 0.14 * (1 - r2).squareRoot()
+                let target = (26 + 229 * relief * limb) * gate
+                let value = clampByte(target * mask * clampedStrength)
+                let index = (y * width + x) * 4
+                pixels[index] = value
+                pixels[index + 1] = value
+                pixels[index + 2] = value
+            }
+        }
+        return context.makeImage()
     }
 
     private static func clampByte(_ value: Double) -> UInt8 {
