@@ -119,6 +119,19 @@ struct CameraSettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
+                Section("变焦与镜头") {
+                    Toggle("非线性变焦（镜头切换平滑过渡）", isOn: $camera.tuning.nonlinearZoomEnabled)
+                    Text("关闭（默认）：和之前完全一样，0.5–0.9× 锁超广角、1–4.9× 锁主摄、5–300× 锁长焦，跨段直接换镜头。打开：换镜头时用设备级 ramp 从上一颗镜头的等效倍率一路推到目标倍率，观感是连续推近或拉远，不会跳一下；倍率归属规则不变。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Toggle("自适应镜头切换", isOn: $camera.tuning.adaptiveLensEnabled)
+                    Text("打开后按真实对焦位置挑镜头：离被摄物体很近时优先超广角/主摄（长焦贴脸根本合不上焦），中远距离才用长焦。可以和非线性变焦一起开；只开非线性变焦、不开这一项时，镜头仍按倍率固定映射，只是过渡更顺。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
                 Section("拍摄方向") {
                     Toggle("识别拍摄方向 · 自动旋转照片", isOn: $camera.tuning.autoRotatePhotoEnabled)
                     Text("打开后每次按下快门前都会读一次设备的真实姿态（用系统的 RotationCoordinator，带地平线微倾斜补偿）：竖着拿存出来是竖幅，横着拿存出来是横幅，倒着拿也是正的。也就是说横拍的照片打开就是横的宽幅，竖拍的照片就是竖的高幅，而不是一律按竖的存。关掉后恢复原来的固定竖拍行为。")

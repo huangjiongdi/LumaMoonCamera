@@ -302,6 +302,14 @@ struct CaptureTuning: Equatable, Codable {
     var keepAlbumCopyEnabled = true
     /// 实时 AI 超清望远：30× 以上预览框上方胶囊，可随时开关。
     var realtimeSuperResEnabled = true
+    /// 非线性变焦：默认关闭，行为与之前完全一致（0.5–0.9 只超广角、1–4.9 只主摄、5–300 只长焦，
+    /// 跨段直接换镜头）。打开后跨段换镜头改成设备级平滑过渡（ramp），从上一颗镜头的等效倍率
+    /// 一路推到目标倍率，观感是连续变焦而不是"跳一下"。
+    var nonlinearZoomEnabled = false
+    /// 自适应镜头切换：默认关闭。打开后按真实对焦距离挑镜头——离得近优先超广角/主摄，
+    /// 离得远才用长焦；配合非线性变焦一起开时切换也是平滑过渡。只开非线性变焦、不开这一项，
+    /// 镜头仍按倍率固定映射，只是过渡更顺。
+    var adaptiveLensEnabled = false
     /// 识别拍摄方向 · 自动旋转照片：默认开启。每次按下快门前读一次设备真实姿态
     /// （竖拿/横拿/倒拿，含地平线微倾），把照片输出连接旋转到「画面正立」的角度，
     /// 再交给后处理。关掉后一律按竖拍输出，行为和 v2.7 一致。
@@ -332,6 +340,8 @@ struct CaptureTuning: Equatable, Codable {
          ultraTeleSmoothEnabled: Bool = true,
          ultraTeleSmoothLevel: Double = 0.85,
          autoRotatePhotoEnabled: Bool = true,
+         nonlinearZoomEnabled: Bool = false,
+         adaptiveLensEnabled: Bool = false,
          keepAlbumCopyEnabled: Bool = true,
          realtimeSuperResEnabled: Bool = true,
          detailMixLevel: Double = 0.55) {
@@ -356,6 +366,8 @@ struct CaptureTuning: Equatable, Codable {
         self.ultraTeleSmoothEnabled = ultraTeleSmoothEnabled
         self.ultraTeleSmoothLevel = ultraTeleSmoothLevel
         self.autoRotatePhotoEnabled = autoRotatePhotoEnabled
+        self.nonlinearZoomEnabled = nonlinearZoomEnabled
+        self.adaptiveLensEnabled = adaptiveLensEnabled
         self.keepAlbumCopyEnabled = keepAlbumCopyEnabled
         self.realtimeSuperResEnabled = realtimeSuperResEnabled
         self.detailMixLevel = detailMixLevel
@@ -371,6 +383,7 @@ extension CaptureTuning {
         case sharpDenoiseEnabled, highZoomEISEnabled, multiFrameFusionEnabled
         case ultraTeleSmoothEnabled, ultraTeleSmoothLevel, keepAlbumCopyEnabled
         case realtimeSuperResEnabled, autoRotatePhotoEnabled
+        case nonlinearZoomEnabled, adaptiveLensEnabled
         case detailMixLevel
     }
 
@@ -410,6 +423,8 @@ extension CaptureTuning {
         ultraTeleSmoothEnabled = flag(.ultraTeleSmoothEnabled, base.ultraTeleSmoothEnabled)
         ultraTeleSmoothLevel = number(.ultraTeleSmoothLevel, base.ultraTeleSmoothLevel)
         autoRotatePhotoEnabled = flag(.autoRotatePhotoEnabled, base.autoRotatePhotoEnabled)
+        nonlinearZoomEnabled = flag(.nonlinearZoomEnabled, base.nonlinearZoomEnabled)
+        adaptiveLensEnabled = flag(.adaptiveLensEnabled, base.adaptiveLensEnabled)
         keepAlbumCopyEnabled = flag(.keepAlbumCopyEnabled, base.keepAlbumCopyEnabled)
         realtimeSuperResEnabled = flag(.realtimeSuperResEnabled, base.realtimeSuperResEnabled)
         detailMixLevel = number(.detailMixLevel, base.detailMixLevel)
@@ -438,6 +453,8 @@ extension CaptureTuning {
         try container.encode(ultraTeleSmoothEnabled, forKey: .ultraTeleSmoothEnabled)
         try container.encode(ultraTeleSmoothLevel, forKey: .ultraTeleSmoothLevel)
         try container.encode(autoRotatePhotoEnabled, forKey: .autoRotatePhotoEnabled)
+        try container.encode(nonlinearZoomEnabled, forKey: .nonlinearZoomEnabled)
+        try container.encode(adaptiveLensEnabled, forKey: .adaptiveLensEnabled)
         try container.encode(keepAlbumCopyEnabled, forKey: .keepAlbumCopyEnabled)
         try container.encode(realtimeSuperResEnabled, forKey: .realtimeSuperResEnabled)
         try container.encode(detailMixLevel, forKey: .detailMixLevel)

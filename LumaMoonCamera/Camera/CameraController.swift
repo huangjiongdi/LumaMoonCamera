@@ -773,7 +773,10 @@ final class CameraController: NSObject, ObservableObject {
         switch sessionMode {
         case .moon: lensForRequest = .tele
         case .macro: lensForRequest = .ultraWide
-        default: lensForRequest = ZoomLens.lens(forDisplay: requested)
+        default:
+            lensForRequest = tuning.adaptiveLensEnabled
+                ? adaptiveLens(forDisplay: requested)
+                : ZoomLens.lens(forDisplay: requested)
         }
         // 用设备级上限，不用 activeFormat 的上限：48MP 格式的 videoMaxZoomFactor 只有 1× 左右。
         let maximumNative = max(1, physicalDevices[lensForRequest]?.maxAvailableVideoZoomFactor ?? 32)
@@ -787,7 +790,8 @@ final class CameraController: NSObject, ObservableObject {
             return
         }
         if let device = videoDeviceInput?.device {
-            applyNativeZoom(plan.nativeFactor, on: device)
+            // 非线性变焦打开时，跨段落设备用 ramp 过渡而不是硬跳；关掉就是原来的瞬写。
+            applyNativeZoom(plan.nativeFactor, on: device, smooth: tuning.nonlinearZoomEnabled)
         }
         handoffHoldDevice = nil
         // 锁定镜头方案下画面完全由设备变焦决定，预览层不再叠加放大，避免“设备没变、画面却跳”。
@@ -833,6 +837,19 @@ final class CameraController: NSObject, ObservableObject {
 
     /// 换到另一颗物理镜头。只有跨倍率区间才会真正换 input，区间内部只改那颗镜头的设备变焦。
     @discardableResult
+    /// 自适应镜头：按当前镜头的真实对焦位置判断远近（`lensPosition` 1 = 贴脸，0 = 无穷远）。
+    /// 近距离时长焦根本合不上焦，宁可退回主摄/超广角用数字变焦补；中远距离仍按倍率映射。
+    private func adaptiveLens(forDisplay display: CGFloat) -> ZoomLens {
+        let focus = videoDeviceInput?.device.lensPosition ?? 0
+        if display >= 4.6, focus > 0.62, physicalDevices[.wide] != nil {
+            return .wide
+        }
+        if display <= 3.0, focus > 0.72, physicalDevices[.ultraWide] != nil {
+            return .ultraWide
+        }
+        return ZoomLens.lens(forDisplay: display)
+    }
+
     private func switchToLens(_ lens: ZoomLens, display: CGFloat) -> Bool {
         dispatchPrecondition(condition: .onQueue(sessionQueue))
         guard let target = physicalDevices[lens] else {
@@ -914,7 +931,7 @@ final class CameraController: NSObject, ObservableObject {
     }
 
     /// 只在这颗镜头内部做数字变焦，绝不跨镜头、绝不做后处理裁切。
-    private func applyNativeZoom(_ native: CGFloat, on device: AVCaptureDevice) {
+    private func applyNativeZoom(_ native: CGFloat, on device: AVCaptureDevice, smooth: Bool = false) {
         do {
             try device.lockForConfiguration()
             defer { device.unlockForConfiguration() }
@@ -922,7 +939,15 @@ final class CameraController: NSObject, ObservableObject {
             let floor = max(1, device.minAvailableVideoZoomFactor)
             let value = min(cap, max(floor, native))
             if device.isRampingVideoZoom { device.cancelVideoZoomRamp() }
-            if abs(device.videoZoomFactor - value) > 0.0008 { device.videoZoomFactor = value }
+            guard abs(device.videoZoomFactor - value) > 0.0008 else { return }
+            if smooth, device.isRampingVideoZoom == false, abs(value - device.videoZoomFactor) > 0.02 {
+                // 约 0.22 秒走完全程：跨镜头时观感是连续推近/拉远，而不是"跳一下"。
+                let delta = abs(value - device.videoZoomFactor)
+                let rate = max(2.0, delta / 0.22)
+                device.ramp(toVideoZoomFactor: value, withRate: rate)
+            } else {
+                device.videoZoomFactor = value
+            }
         } catch {
             DispatchQueue.main.async { self.statusMessage = "这颗镜头的变焦暂不可用，请重试" }
         }

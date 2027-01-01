@@ -12,10 +12,13 @@ struct ZoomCapsuleView: View {
     let isExpanded: Bool
     let readBase: () -> CGFloat
     let onExpand: (Bool) -> Void
+    /// 长按拖动期间为 true：轮盘只负责显示，不接受手势。
+    var onHoldActive: (Bool) -> Void = { _ in }
     let onDrag: (CGFloat) -> Void
     let onCommit: (CGFloat) -> Void
 
     @State private var expandedByHold = false
+    @State private var holdStartZoom: CGFloat?
 
     private var span: CGFloat { max(0.01, maximum / max(0.01, minimum)) }
 
@@ -30,7 +33,7 @@ struct ZoomCapsuleView: View {
                     Text(driver.readout)
                         .font(.system(size: 15, weight: .semibold, design: .rounded))
                         .monospacedDigit()
-                    Text(expandedByHold ? "滑动变焦" : "按住展开")
+                    Text(expandedByHold ? "左右滑动变焦" : "按住左右滑动 · 轻点开轮盘")
                         .font(.caption2)
                         .foregroundStyle(.white.opacity(0.62))
                 }
@@ -45,15 +48,27 @@ struct ZoomCapsuleView: View {
                         case .first(true):
                             guard !expandedByHold else { return }
                             expandedByHold = true
-                            onExpand(true)
+                            holdStartZoom = readBase()
                             driver.forceReadout(readBase())
+                            // 长按：轮盘只显示当前倍率，变焦靠左右滑动。
+                            onExpand(true)
+                            onHoldActive(true)
                         case .second(true, let drag):
                             guard let drag else { return }
                             if !expandedByHold {
                                 expandedByHold = true
+                                holdStartZoom = readBase()
                                 onExpand(true)
+                                onHoldActive(true)
                             }
-                            apply(fraction: min(1, max(0, drag.location.x / width)))
+                            // 竖拿手机时手指在快门上方左右滑动：位移走对数比例，
+                            // 滑过半屏就是一整个 0.5×–300× 的行程。
+                            let base = holdStartZoom ?? readBase()
+                            let ratio = Double(base / minimum)
+                            let total = Double(span)
+                            let fractionSpan = total > 1 ? min(1, max(0, CGFloat(log(ratio) / log(total)))) : 0
+                            let fraction = min(1, max(0, fractionSpan + drag.translation.width / width * 0.9))
+                            apply(fraction: fraction)
                         default:
                             break
                         }
@@ -64,9 +79,16 @@ struct ZoomCapsuleView: View {
                         onCommit(value)
                         driver.forceReadout(value)
                         expandedByHold = false
+                        holdStartZoom = nil
+                        onHoldActive(false)
                         onExpand(false)
                     }
             )
+            .onTapGesture {
+                // 轻点：只是把轮盘叫出来，变焦交给轮盘自己滑。
+                guard !expandedByHold else { return }
+                onExpand(!isExpanded)
+            }
         }
         .onAppear {
             driver.forceReadout(readBase())

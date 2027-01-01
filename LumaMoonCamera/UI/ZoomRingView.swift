@@ -7,16 +7,26 @@ import SwiftUI
 /// 状态行、档位行）每帧重建一次，滑到 5× 长焦交接点就直接把主线程堵死。
 /// 现在轮盘只动自己的小视图，倍率通过 onChange 交给 controller 让它落设备，不经过 SwiftUI 状态。
 struct ZoomRingView: View {
+    @ObservedObject var driver: ZoomDriver
     let initialZoom: CGFloat
     let stops: [CGFloat]
     var snapToStops = false
     var onChange: (CGFloat) -> Void = { _ in }
     var onCommit: (CGFloat) -> Void = { _ in }
     var onDragStateChanged: (Bool) -> Void = { _ in }
+    /// 长按变焦时轮盘只显示、不吃手势。
+    var isInteractive = true
+
 
     @State private var localZoom: CGFloat = 1
     @State private var lastTick: Int?
     @State private var isDragging = false
+
+    /// 长按变焦时轮盘不吃手势，圆点和数字跟着 ZoomDriver 的读数走。
+    private var shownZoom: CGFloat {
+        guard !isInteractive else { return localZoom }
+        return ZoomCapsuleView.parse(driver.readout) ?? localZoom
+    }
 
     private var minimumZoom: CGFloat { stops.first ?? 0.5 }
     private var maximumZoom: CGFloat { stops.last ?? 200 }
@@ -57,10 +67,10 @@ struct ZoomRingView: View {
                     .frame(width: 17, height: 17)
                     .overlay(Circle().stroke(Color.black.opacity(0.45), lineWidth: 2))
                     .shadow(color: .yellow.opacity(0.35), radius: 5)
-                    .position(point(for: localZoom, center: center, radius: radius))
+                    .position(point(for: shownZoom, center: center, radius: radius))
 
                 VStack(spacing: 0) {
-                    Text(displayZoom(localZoom))
+                    Text(displayZoom(shownZoom))
                         .font(.system(size: 26, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                     Text(snapToStops ? "原生光学档位" : "非线性变焦")
@@ -71,6 +81,7 @@ struct ZoomRingView: View {
                 .allowsHitTesting(false)
             }
             .contentShape(Rectangle())
+            .allowsHitTesting(isInteractive)
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
@@ -96,8 +107,9 @@ struct ZoomRingView: View {
         }
         .frame(height: 190)
         .onAppear { localZoom = min(maximumZoom, max(minimumZoom, initialZoom)) }
+
         .accessibilityLabel("变焦环")
-        .accessibilityValue(displayZoom(localZoom))
+        .accessibilityValue(displayZoom(shownZoom))
     }
 
     private func displayZoom(_ value: CGFloat) -> String {
@@ -113,7 +125,7 @@ struct ZoomRingView: View {
     }
 
     private func isCurrent(_ stop: CGFloat) -> Bool {
-        abs(log(stop / localZoom)) < 0.08
+        abs(log(stop / shownZoom)) < 0.08
     }
 
     private func angle(for value: CGFloat) -> Double {

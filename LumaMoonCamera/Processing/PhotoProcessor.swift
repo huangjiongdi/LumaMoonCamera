@@ -246,6 +246,15 @@ actor PhotoProcessor {
                 finalImage = flattened
             }
         }
+        if options.displayZoom >= 20 || options.extraDigitalCrop >= 6 {
+            // 高倍率下的"边缘抗拒"：超分把轮廓凭空抬成 8 位台阶，锐化再把这些台阶描成硬边，
+            // 于是轮廓像被啃掉一口。这里用极小半径高斯把台阶抹圆，再用低强度反锐化找回来，
+            // 只削台阶，不制造白晕和双轮廓。
+            progress(0.928)
+            if let softened = try? antiAliasStairSteps(finalImage) {
+                finalImage = softened
+            }
+        }
         let requestedPixels = options.resolution.pixelCount
         if requestedPixels > output.width * output.height {
             progress(0.93)
@@ -481,6 +490,21 @@ actor PhotoProcessor {
     /// 超清之后的第二道降噪：按 `CIEdges` 生成的轮廓掩膜做混合——轮廓带保持超分后的锐度，
     /// 平坦区（天空、墙面、纸面、虚化背景）换成高斯模糊版，颗粒直接消失。
     /// 这是"高倍率颗粒多"最有效的一步：AI 超分在平坦区自己造出来的高频颗粒，只有超清后才能拿到。
+    /// 抗锯齿收边（高倍率专用）。
+    /// 半径按输出画布取 0.5–0.75px：正好是一级台阶的宽度，再大就开始糊轮廓；
+    /// 后面的反锐化半径比它略大、强度压到 0.26，把被抹掉的边缘重新立起来。
+    private func antiAliasStairSteps(_ image: CGImage) throws -> CGImage {
+        let extent = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        var ci = CIImage(cgImage: image)
+        ci = ci.applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 0.55])
+        ci = ci.applyingFilter("CIUnsharpMask", parameters: [
+            kCIInputRadiusKey: 0.75,
+            kCIInputIntensityKey: 0.26
+        ])
+        guard let output = context.createCGImage(ci.cropped(to: extent), from: extent) else { return image }
+        return output
+    }
+
     private func smoothFlatRegions(_ image: CGImage, level: Double, amount: Double) throws -> CGImage {
         let l = max(0.3, min(1, level))
         let a = max(0, min(1, amount))
@@ -495,9 +519,9 @@ actor PhotoProcessor {
         var mask = base.applyingFilter("CIEdges", parameters: [kCIInputIntensityKey: 1.8])
         mask = mask.applyingFilter("CIColorControls", parameters: [
             kCIInputSaturationKey: 0,
-            kCIInputContrastKey: 2.6
+            kCIInputContrastKey: 1.9
         ])
-        mask = mask.applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 3.2])
+        mask = mask.applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 2.4])
         mask = mask.applyingFilter("CIColorClamp")
         mask = mask.applyingFilter("CIMaskToAlpha")
         let blended = base.applyingFilter("CIBlendWithMask", parameters: [
@@ -611,7 +635,7 @@ actor PhotoProcessor {
             case .macro: modeName = "super-macro"
             case .moon: modeName = "moon"
             }
-            let comment = "LumaMoonCamera | version=3.2 | mode=\(modeName) | model=\(options.model.id) | engine=\(usedModel ? "coreml" : "compatibility-fallback") | displayZoom=\(String(format: "%.3f", Double(options.displayZoom)))x | nativeZoom=\(String(format: "%.3f", Double(options.nativeZoom)))x | softwareCrop=\(String(format: "%.3f", Double(options.extraDigitalCrop)))x | output=\(image.width)x\(image.height) | frames=\(options.frameCount) | multiFrameFusion=\(options.frameCount > 1 ? (options.mode == .moon ? "moon-alignment-only" : "five-frame-average") : "off") | detail=\(options.model.isGenerative ? "estimated-generative" : "estimated-conservative") | detailLevel=\(Int(options.tuning.detailLevel * 100)) | effortLevel=\(Int(options.tuning.effortLevel * 100)) | sharpDenoise=\(options.tuning.sharpDenoiseEnabled ? "on" : "off") | order=denoise>edgeSharpen(masked)>superres>fineSharpen>detailFusion(edge-masked) | denoiseLevel=\(Int(options.tuning.noiseReduction * 100)) | edgeSharpen=\(Int(options.tuning.edgeSharpenLevel * 100)) | sharpenLevel=\(Int(options.tuning.sharpening * 100)) | detailMix=\(Int(options.tuning.detailMixLevel * 100)) | highZoomEdgeBoost=\(options.tuning.highZoomEdgeBoost ? "on" : "off") | highZoomEIS=\(options.tuning.highZoomEISEnabled ? "on" : "off") | ultraTeleSmooth=\(options.tuning.ultraTeleSmoothEnabled ? "on" : "off")@zoom>=30 | ultraTeleSmoothLevel=\(Int(options.tuning.ultraTeleSmoothLevel * 100)) | postSuperresFlatSmooth=\(options.tuning.ultraTeleSmoothEnabled && options.displayZoom >= 30 ? "edge-masked" : "off") | tileSeamBlend=overlap-crossfade+luma-match | autoRotateCapture=\(options.tuning.autoRotatePhotoEnabled ? "device-pose" : "fixed-portrait") | captureAngle=\(options.captureAngle) | frame=\(options.captureAngle % 180 != 0 ? "portrait" : "landscape") | backupRetained=\(options.tuning.keepAlbumCopyEnabled ? "album-copy-final-export" : "false") | moonRelief=\(syntheticMoon ? "synthetic-procedural-not-sensor-data" : "none")"
+            let comment = "LumaMoonCamera | version=3.3 | mode=\(modeName) | model=\(options.model.id) | engine=\(usedModel ? "coreml" : "compatibility-fallback") | displayZoom=\(String(format: "%.3f", Double(options.displayZoom)))x | nativeZoom=\(String(format: "%.3f", Double(options.nativeZoom)))x | softwareCrop=\(String(format: "%.3f", Double(options.extraDigitalCrop)))x | output=\(image.width)x\(image.height) | frames=\(options.frameCount) | multiFrameFusion=\(options.frameCount > 1 ? (options.mode == .moon ? "moon-alignment-only" : "five-frame-average") : "off") | detail=\(options.model.isGenerative ? "estimated-generative" : "estimated-conservative") | detailLevel=\(Int(options.tuning.detailLevel * 100)) | effortLevel=\(Int(options.tuning.effortLevel * 100)) | sharpDenoise=\(options.tuning.sharpDenoiseEnabled ? "on" : "off") | order=denoise>edgeSharpen(masked)>superres>fineSharpen>detailFusion(edge-masked) | denoiseLevel=\(Int(options.tuning.noiseReduction * 100)) | edgeSharpen=\(Int(options.tuning.edgeSharpenLevel * 100)) | sharpenLevel=\(Int(options.tuning.sharpening * 100)) | detailMix=\(Int(options.tuning.detailMixLevel * 100)) | highZoomEdgeBoost=\(options.tuning.highZoomEdgeBoost ? "on" : "off") | highZoomEIS=\(options.tuning.highZoomEISEnabled ? "on" : "off") | ultraTeleSmooth=\(options.tuning.ultraTeleSmoothEnabled ? "on" : "off")@zoom>=30 | ultraTeleSmoothLevel=\(Int(options.tuning.ultraTeleSmoothLevel * 100)) | postSuperresFlatSmooth=\(options.tuning.ultraTeleSmoothEnabled && options.displayZoom >= 30 ? "edge-masked" : "off") | tileSeamBlend=overlap-crossfade+luma-match | antiAliasStairSteps=blur0.55+unsharp0.75@0.26(@zoom>=20) | autoRotateCapture=\(options.tuning.autoRotatePhotoEnabled ? "device-pose" : "fixed-portrait") | captureAngle=\(options.captureAngle) | frame=\(options.captureAngle % 180 != 0 ? "portrait" : "landscape") | backupRetained=\(options.tuning.keepAlbumCopyEnabled ? "album-copy-final-export" : "false") | moonRelief=\(syntheticMoon ? "synthetic-procedural-not-sensor-data" : "none")"
 
             var metadata = options.sourceMetadata
             var tiff = metadata[kCGImagePropertyTIFFDictionary as String] as? [String: Any] ?? [:]

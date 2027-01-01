@@ -899,3 +899,43 @@ final class UltraTeleHaloGuardTests: XCTestCase {
         XCTAssertEqual(adjusted.detailMix, 0, accuracy: 0.0001)
     }
 }
+
+/// v3.3：非线性变焦 / 自适应镜头两个开关必须默认关闭，且旧存档读出来也是关闭。
+final class ZoomModeSwitchTests: XCTestCase {
+    func testZoomSwitchesDefaultToLegacyBehaviour() {
+        let tuning = CaptureTuning()
+        XCTAssertFalse(tuning.nonlinearZoomEnabled, "默认必须和之前完全一样：分段锁镜头")
+        XCTAssertFalse(tuning.adaptiveLensEnabled, "自适应镜头默认关闭，不能自己换镜头")
+    }
+
+    func testZoomSwitchesSurviveRoundTrip() throws {
+        var tuning = CaptureTuning()
+        tuning.nonlinearZoomEnabled = true
+        tuning.adaptiveLensEnabled = true
+        let data = try JSONEncoder().encode(tuning)
+        let decoded = try JSONDecoder().decode(CaptureTuning.self, from: data)
+        XCTAssertTrue(decoded.nonlinearZoomEnabled)
+        XCTAssertTrue(decoded.adaptiveLensEnabled)
+    }
+
+    func testLegacyArchiveWithoutZoomSwitchesDecodesOff() throws {
+        var tuning = CaptureTuning()
+        // 模拟旧存档：把两个键挖掉再解一次。
+        var object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(tuning)) as? [String: Any] ?? [:]
+        object.removeValue(forKey: "nonlinearZoomEnabled")
+        object.removeValue(forKey: "adaptiveLensEnabled")
+        let stripped = try JSONSerialization.data(withJSONObject: object)
+        let decoded = try JSONDecoder().decode(CaptureTuning.self, from: stripped)
+        XCTAssertFalse(decoded.nonlinearZoomEnabled)
+        XCTAssertFalse(decoded.adaptiveLensEnabled)
+    }
+
+    func testLensMappingStaysFixedWithoutAdaptive() {
+        XCTAssertEqual(ZoomLens.lens(forDisplay: 0.5), .ultraWide)
+        XCTAssertEqual(ZoomLens.lens(forDisplay: 0.9), .ultraWide)
+        XCTAssertEqual(ZoomLens.lens(forDisplay: 1.0), .wide)
+        XCTAssertEqual(ZoomLens.lens(forDisplay: 4.9), .wide)
+        XCTAssertEqual(ZoomLens.lens(forDisplay: 5.0), .tele)
+        XCTAssertEqual(ZoomLens.lens(forDisplay: 300), .tele)
+    }
+}

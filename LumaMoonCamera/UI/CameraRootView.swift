@@ -6,6 +6,7 @@ struct CameraRootView: View {
     @State private var showSettings = false
     @State private var showExposure = false
     @State private var zoomRingExpanded = false
+    @State private var zoomHoldActive = false
     @StateObject private var zoomDriver = ZoomDriver()
     @State private var showGallery = false
     @State private var showLevel = false
@@ -34,6 +35,7 @@ struct CameraRootView: View {
         }
         .onChange(of: camera.mode) { _ in
             zoomRingExpanded = false
+            zoomHoldActive = false
         }
     }
 
@@ -233,6 +235,7 @@ struct CameraRootView: View {
             if zoomRingExpanded {
                 // 半圆轮盘浮在预览上沿展开，不参与布局，所以预览不会因为展开而跳动。
                 ZoomRingView(
+                    driver: zoomDriver,
                     initialZoom: camera.displayZoom,
                     stops: camera.mode.zoomStops,
                     snapToStops: camera.mode == .superPixel,
@@ -244,7 +247,8 @@ struct CameraRootView: View {
                         camera.commitZoom(value)
                         zoomDriver.forceReadout(value)
                     },
-                    onDragStateChanged: { _ in }
+                    onDragStateChanged: { _ in },
+                    isInteractive: !zoomHoldActive
                 )
                 .frame(height: 190)
                 .frame(maxHeight: .infinity, alignment: .bottom)
@@ -323,6 +327,7 @@ struct CameraRootView: View {
             onExpand: { expanded in
                 withAnimation(.easeOut(duration: 0.16)) { zoomRingExpanded = expanded }
             },
+            onHoldActive: { active in zoomHoldActive = active },
             onDrag: { camera.setZoom($0) },
             onCommit: { camera.commitZoom($0) }
         )
