@@ -138,24 +138,6 @@ struct ZoomRingView: View {
         return CGPoint(x: center.x + radius * cos(radians), y: center.y + radius * sin(radians))
     }
 
-    private func nearestStop(to value: CGFloat) -> CGFloat? {
-        stops.min { abs(log($0 / value)) < abs(log($1 / value)) }
-    }
-
-    private func isCurrent(_ stop: CGFloat) -> Bool {
-        abs(log(stop / shownZoom)) < 0.08
-    }
-
-    private func angle(for value: CGFloat) -> Double {
-        let clamped = min(maximumZoom, max(minimumZoom, value))
-        return 200 + Double(log(clamped / minimumZoom) / log(maximumZoom / minimumZoom)) * 140
-    }
-
-    private func point(for value: CGFloat, center: CGPoint, radius: CGFloat) -> CGPoint {
-        let radians = CGFloat(angle(for: value) * Double.pi / 180)
-        return CGPoint(x: center.x + radius * cos(radians), y: center.y + radius * sin(radians))
-    }
-
     private func jump(to stop: CGFloat) {
         update(stop)
         onCommit(localZoom)
