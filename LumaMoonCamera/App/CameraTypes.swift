@@ -227,6 +227,24 @@ struct SuperResolutionModelDefinition: Identifiable, Hashable {
         return lhs.speedRank < rhs.speedRank
     }
 
+    /// 实时超清只收 10 款：从二十只真实权重里按速度挑最快的 10 只（同速再按真实度排），
+    /// 统一走快速预设——实时要的是每帧都跑得完，所以不进慢网络，也不假装有。
+    static let realtimeModels: [SuperResolutionModelDefinition] = {
+        let fast = specs
+            .map { make($0, preset: .quick, mode: .photo) }
+            .sorted { lhs, rhs in
+                if lhs.speedRank != rhs.speedRank { return lhs.speedRank > rhs.speedRank }
+                return lhs.detailRank > rhs.detailRank
+            }
+        return Array(fast.prefix(10))
+    }()
+
+    /// 按 id 找实时超清模型；空串给默认（最快那只）。
+    static func realtimeModel(id: String) -> SuperResolutionModelDefinition? {
+        if id.isEmpty { return realtimeModels.first }
+        return realtimeModels.first { $0.id == id } ?? realtimeModels.first
+    }
+
     /// 拍照模式 40 款：二十只权重各配「精细」与「快速」两套预设。
     static let captureModels: [SuperResolutionModelDefinition] = {
         let fine = specs.map { make($0, preset: .fine, mode: .photo) }

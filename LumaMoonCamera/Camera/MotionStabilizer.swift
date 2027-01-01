@@ -14,6 +14,8 @@ final class MotionStabilizer {
         var offset: CGPoint = .zero
         /// 横滚角（弧度），用于微旋补偿。
         var roll: CGFloat = 0
+
+        static let zero = Sample()
     }
 
     private let manager = CMMotionManager()
