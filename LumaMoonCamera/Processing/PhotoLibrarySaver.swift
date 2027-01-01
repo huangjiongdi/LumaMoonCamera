@@ -35,76 +35,104 @@ enum PhotoSaveError: LocalizedError {
 /// 只有整条链全败、照片确实还没进相册时，才落一次兜底副本并把「重试存相册 / 导出备份」
 /// 露出来——这样既有"无论如何强制存进相册"，又不会每拍一张都在手机上多占一份原图。
 enum PhotoLibrarySaver {
-    private struct SaveAttempt {
-        let label: String
+    /// 一份待写入的图片：数据 + **真实**容器类型。
+    /// 3301 有一大类死在"扩展名/UTI 跟真实字节不一致"上，所以这里不再用"是不是 FF D8 开头"猜，
+    /// 而是让 ImageIO 报出它自己认的 UTI，再把扩展名、uniformTypeIdentifier 全都对齐。
+    private struct PreparedImage {
         let data: Data
-        let isJPEG: Bool
-        let level: PHAccessLevel
-        let viaData: Bool
-        let sync: Bool
+        let uniformType: String
+        let fileExtension: String
+        let label: String
+        let uiImage: UIImage?
+
+        init(data: Data, label: String, decodeImage: Bool = false) {
+            self.data = data
+            self.label = label
+            let isJPEGMagic = data.starts(with: [0xFF, 0xD8])
+            let detected = PhotoLibrarySaver.detectUniformType(data)
+                ?? (isJPEGMagic ? UTType.jpeg.identifier : UTType.heic.identifier)
+            self.uniformType = detected
+            switch detected {
+            case UTType.jpeg.identifier: fileExtension = "jpg"
+            case UTType.png.identifier: fileExtension = "png"
+            case UTType.heif.identifier, UTType.heic.identifier: fileExtension = "heic"
+            default: fileExtension = isJPEGMagic ? "jpg" : "heic"
+            }
+            // 只有小画布才额外解一张 UIImage（而且只给原始那份解一次）：200MP 再解一次就是几百 MB，
+            // 宁可只走文件通道；同一份像素也不用为每个容器各解一遍。
+            self.uiImage = decodeImage && PhotoLibrarySaver.pixelCount(data) <= 24_000_000
+                ? UIImage(data: data) : nil
+        }
     }
 
     static func save(data: Data, jpegFallback: (() -> Data?)? = nil) async -> PhotoSaveOutcome {
-        let isJPEG = data.starts(with: [0xFF, 0xD8])
-        var lastError: String?
-        var permissionBlocked = 0
+        // 先把授权拿到手：`.notDetermined` 状态下直接发 change request 会稳定吃 3301。
+        _ = await ensureAccess(level: .addOnly)
 
-        var queue: [SaveAttempt] = [
-            SaveAttempt(label: "fileURL-original-addOnly", data: data, isJPEG: isJPEG,
-                        level: .addOnly, viaData: false, sync: false),
-            SaveAttempt(label: "fileURL-original-readWrite", data: data, isJPEG: isJPEG,
-                        level: .readWrite, viaData: false, sync: false),
-            SaveAttempt(label: "data-original-addOnly", data: data, isJPEG: isJPEG,
-                        level: .addOnly, viaData: true, sync: false)
-        ]
-        // 去掉全部元数据的干净副本：3301 有一大类死在 EXIF/TIFF 里写进去的自定义字段上。
-        if let clean = reencodeStrippingMetadata(data) {
-            queue.append(SaveAttempt(label: "fileURL-clean-addOnly", data: clean, isJPEG: false,
-                                     level: .addOnly, viaData: false, sync: false))
+        var variants: [PreparedImage] = [PreparedImage(data: data, label: "original", decodeImage: true)]
+        // 去掉全部元数据的干净副本：3301 另一大类死在 EXIF/TIFF 里写进去的自定义字段上。
+        if let clean = reencodeStrippingMetadata(data), clean != data {
+            variants.append(PreparedImage(data: clean, label: "clean"))
         }
-        // 最后两层换成 JPEG：容器换掉后 UTI 推断基本不会出错，再补一次同步写入。
+        // JPEG 0.98：容器换成最通用的那一种，几乎不会再出现"资源无效"。
         if let jpeg = jpegFallback?() ?? transcodeToJPEG(data) {
-            queue.append(SaveAttempt(label: "fileURL-jpeg-addOnly", data: jpeg, isJPEG: true,
-                                     level: .addOnly, viaData: false, sync: false))
-            queue.append(SaveAttempt(label: "sync-jpeg-readWrite", data: jpeg, isJPEG: true,
-                                     level: .readWrite, viaData: false, sync: true))
+            variants.append(PreparedImage(data: jpeg, label: "jpeg"))
         }
 
-        for (index, attempt) in queue.enumerated() {
-            if index > 0 { try? await Task.sleep(nanoseconds: 250_000_000) }
-            let status = await ensureAccess(level: attempt.level)
+        var lastError: String?
+        var attempts = 0
+        // 三轮：3301 很大一部分是相册服务瞬时忙、或上一次写入还没收尾，隔一会儿同一条通道就能过。
+        let backoff: [UInt64] = [0, 500_000_000, 1_500_000_000]
+
+        for delay in backoff {
+            if delay > 0 { try? await Task.sleep(nanoseconds: delay) }
+            let status = await ensureAccess(level: .addOnly)
             if status == .denied || status == .restricted {
-                permissionBlocked += 1
-                lastError = "\(attempt.label)：权限不可用（\(status.rawValue)）"
-                continue
+                lastError = "相册权限不可用（\(status.rawValue)）"
+                break
             }
-            do {
-                if attempt.sync {
-                    try saveSynchronously(attempt)
-                } else if attempt.viaData {
-                    try await saveViaData(attempt.data)
-                } else {
-                    try await saveViaTemporaryFile(attempt.data, isJPEG: attempt.isJPEG)
+            // 通道 1–3：文件通道，逐份换容器（原始 / 零元数据 / JPEG），UTI 与扩展名都按真实字节对齐。
+            for variant in variants {
+                attempts += 1
+                do {
+                    try await saveViaFile(variant)
+                    return PhotoSaveOutcome(warning: nil, backupURL: nil, savedToLibrary: true)
+                } catch {
+                    lastError = "fileURL-\(variant.label)-addOnly：\(describe(error))"
                 }
-                // 写进相册了就是成功，沙盒里不放任何副本。
-                return PhotoSaveOutcome(warning: nil, backupURL: nil, savedToLibrary: true)
-            } catch {
-                lastError = "\(attempt.label)：\(describe(error))"
             }
+            // 通道 4：交给 UIKit 自己编码，容器和 UTI 由系统决定，绕开"容器不被接受"这一类 3301。
+            if let uiImage = variants.first?.uiImage {
+                attempts += 1
+                do {
+                    try await saveViaUIImage(uiImage)
+                    return PhotoSaveOutcome(warning: nil, backupURL: nil, savedToLibrary: true)
+                } catch {
+                    lastError = "uiimage-addOnly：\(describe(error))"
+                }
+                // 通道 5：最老的 UIImageWriteToSavedPhotosAlbum，走的是相册的老入口，容错最宽。
+                attempts += 1
+                if await saveViaSystemAlbum(uiImage) {
+                    return PhotoSaveOutcome(warning: nil, backupURL: nil, savedToLibrary: true)
+                }
+                lastError = "uiimage-systemAlbum-addOnly：PHPhotosErrorDomain 3301"
+            }
+            // 通道 5 已经是最宽的一条，三轮都过不去就落副本，不再无限重试。
         }
 
-        // 六条通道全败：这时候才落一份完整母版（原尺寸、原画质、不压缩），让照片不至于丢。
+        // 所有通道都没过：这时候才落一份完整母版（原尺寸、原画质、不压缩），让照片不至于丢。
         let local = try? PhotoBackupStore.save(data: data)
-        if permissionBlocked >= queue.count {
+        let status = PHPhotoLibrary.authorizationStatus(for: .addOnly)
+        if status == .denied || status == .restricted {
             return PhotoSaveOutcome(warning: permissionNote(backupURL: local),
                                     backupURL: local,
                                     savedToLibrary: false)
         }
         let detail = lastError.map { "（\($0)）" } ?? ""
         let backupNote = local == nil
-            ? "兜底副本也写入失败，请检查可用存储空间"
-            : "照片已完整存入 App 内「清月照片」（原尺寸、原画质，没有压缩），可在「文件」App 打开，或点下方按钮再存一次"
-        return PhotoSaveOutcome(warning: "系统相册写入失败\(detail)；\(backupNote)",
+            ? "App 内副本也没写进去，请检查可用存储空间"
+            : "照片已完整存入 App 内「清月照片」（原尺寸、原画质，没有压缩）；系统相册这次被系统拒绝，已自动重试 \(attempts) 次，点「重试存相册」可再写一遍"
+        return PhotoSaveOutcome(warning: "系统相册这次没写进去\(detail)；\(backupNote)",
                                 backupURL: local,
                                 savedToLibrary: false)
     }
@@ -139,56 +167,97 @@ enum PhotoLibrarySaver {
         return "\(ns.domain) \(ns.code) \(ns.localizedDescription)"
     }
 
-    private static func temporaryFileURL(isJPEG: Bool) -> URL {
-        FileManager.default.temporaryDirectory
-            .appendingPathComponent("LumaMoonSave_\(UUID().uuidString).\(isJPEG ? "jpg" : "heic")")
+    /// ImageIO 自己认的 UTI。真实字节是什么，就让扩展名和 uniformTypeIdentifier 都跟着它走。
+    private static func detectUniformType(_ data: Data) -> String? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let type = CGImageSourceGetType(source) as String? else { return nil }
+        return type
     }
 
-    private static func saveViaTemporaryFile(_ data: Data, isJPEG: Bool) async throws {
-        let url = temporaryFileURL(isJPEG: isJPEG)
-        try data.write(to: url, options: .atomic)
+    /// 文件通道：写临时文件 → 交给 PhotoKit，UTI 与扩展名都显式给出，不让它猜。
+    private static func saveViaFile(_ image: PreparedImage) async throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LumaMoonSave_\(UUID().uuidString).\(image.fileExtension)")
+        try image.data.write(to: url, options: .atomic)
         defer { try? FileManager.default.removeItem(at: url) }
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            PHPhotoLibrary.shared().performChanges {
-                let request = PHAssetCreationRequest.forAsset()
-                let options = PHAssetResourceCreationOptions()
-                options.shouldMoveFile = false
-                // 显式给出文件名和扩展名：让 PhotoKit 不必猜 UTI，3301 的一个常见来源就是猜错。
-                options.originalFilename = isJPEG ? "LumaMoon.JPG" : "LumaMoon.HEIC"
-                request.addResource(with: .photo, fileURL: url, options: options)
-            } completionHandler: { success, error in
-                if success { continuation.resume() }
-                else { continuation.resume(throwing: error ?? PhotoSaveError.writeFailed) }
-            }
-        }
-    }
-
-    private static func saveSynchronously(_ attempt: SaveAttempt) throws {
-        let url = temporaryFileURL(isJPEG: attempt.isJPEG)
-        try attempt.data.write(to: url, options: .atomic)
-        defer { try? FileManager.default.removeItem(at: url) }
-        try PHPhotoLibrary.shared().performChangesAndWait {
+        let block: () -> Void = {
             let request = PHAssetCreationRequest.forAsset()
             let options = PHAssetResourceCreationOptions()
             options.shouldMoveFile = false
-            options.originalFilename = attempt.isJPEG ? "LumaMoon.JPG" : "LumaMoon.HEIC"
+            // 扩展名与 UTI 必须彼此一致：3301 最常见的来源就是两者有一个和真实字节不符。
+            options.uniformTypeIdentifier = image.uniformType
+            options.originalFilename = "LumaMoon_\(UUID().uuidString.prefix(8)).\(image.fileExtension)"
             request.addResource(with: .photo, fileURL: url, options: options)
+        }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            PHPhotoLibrary.shared().performChanges(block) { success, error in
+                if success { continuation.resume() }
+                else { continuation.resume(throwing: error ?? PhotoSaveError.writeFailed) }
+            }
         }
     }
 
-    private static func saveViaData(_ data: Data) async throws {
+    /// UIImage 通道：UIKit 内部自己编码，容器和 UTI 交给系统挑，绕开容器不被接受这一类 3301。
+    private static func saveViaUIImage(_ image: UIImage) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             PHPhotoLibrary.shared().performChanges {
-                let request = PHAssetCreationRequest.forAsset()
-                let options = PHAssetResourceCreationOptions()
-                options.originalFilename = data.starts(with: [0xFF, 0xD8]) ? "LumaMoon.JPG" : "LumaMoon.HEIC"
-                request.addResource(with: .photo, data: data, options: options)
+                PHAssetChangeRequest.creationRequestForAsset(from: image)
             } completionHandler: { success, error in
                 if success { continuation.resume() }
                 else { continuation.resume(throwing: error ?? PhotoSaveError.writeFailed) }
             }
         }
     }
+
+    /// 相册最老的入口 UIImageWriteToSavedPhotosAlbum：容错最宽，作为倒数第二条通道。
+    static func saveViaSystemAlbum(_ image: UIImage) async -> Bool {
+        await withCheckedContinuation { continuation in
+            let writer = AlbumWriter(continuation: continuation)
+            albumWriterQueue.sync { albumWriters[writer.id] = writer }
+            writer.write(image)
+            // 回调万一不来（极少见）也不能把整条保存链吊死。
+            DispatchQueue.global().asyncAfter(deadline: .now() + 12) {
+                writer.timeOut()
+            }
+        }
+    }
+
+    /// 老 API 需要 Objective-C 回调，这里用一个小对象把 continuation 接住。
+    private final class AlbumWriter: NSObject {
+        let id = UUID()
+        private var continuation: CheckedContinuation<Bool, Never>?
+        private let lock = NSLock()
+
+        init(continuation: CheckedContinuation<Bool, Never>) {
+            self.continuation = continuation
+        }
+
+        func write(_ image: UIImage) {
+            UIImageWriteToSavedPhotosAlbum(image, self,
+                                           #selector(image(_:didFinishSavingWithError:contextInfo:)), nil)
+        }
+
+        @objc private func image(_ image: UIImage,
+                                 didFinishSavingWithError error: Error?,
+                                 contextInfo: UnsafeRawPointer) {
+            finish(error == nil)
+        }
+
+        func timeOut() { finish(false) }
+
+        private func finish(_ ok: Bool) {
+            lock.lock()
+            let pending = continuation
+            continuation = nil
+            lock.unlock()
+            guard let pending else { return }
+            PhotoLibrarySaver.albumWriterQueue.sync { _ = PhotoLibrarySaver.albumWriters.removeValue(forKey: id) }
+            pending.resume(returning: ok)
+        }
+    }
+
+    private static let albumWriterQueue = DispatchQueue(label: "photo.save.album-writer")
+    private static var albumWriters: [UUID: AlbumWriter] = [:]
 
     /// 重新编码一张"零元数据"的副本：只保留像素，不写任何 EXIF/TIFF 自定义字段。
     /// 只对 ≤120MP 做（再大解码一次就容易顶内存），超大的原图优先走原通道。
@@ -215,7 +284,7 @@ enum PhotoLibrarySaver {
         guard let destination = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil) else {
             return nil
         }
-        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.95] as CFDictionary)
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.98] as CFDictionary)
         guard CGImageDestinationFinalize(destination) else { return nil }
         return output as Data
     }
