@@ -837,3 +837,48 @@ final class CaptureDirectionAndUltraSmoothTests: XCTestCase {
         XCTAssertTrue(tuning.ultraTeleSmoothEnabled, "平滑开关本身仍然默认开")
     }
 }
+
+/// v3.0：画幅必须跟着持机方向走——横拍存横幅、竖拍存竖幅。
+final class CaptureFrameDirectionTests: XCTestCase {
+    private func makeImage(width: Int, height: Int) -> CGImage {
+        let context = CGContext(data: nil, width: width, height: height,
+                                bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(UIColor.white.cgColor)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()!
+    }
+
+    func testCaptureAngleDefaultsToPortrait() {
+        let options = ProcessingOptions(mode: .photo, resolution: .mp12,
+                                        model: SuperResolutionModelDefinition.default,
+                                        tuning: CaptureTuning(),
+                                        extraDigitalCrop: 1, displayZoom: 1, nativeZoom: 1)
+        XCTAssertEqual(options.captureAngle, 90, "默认按竖拍处理，保持老行为")
+    }
+
+    func testQuarterTurnMakesLandscapeIntoSavedPortrait() throws {
+        let landscape = makeImage(width: 40, height: 30)
+        let upright = try XCTUnwrap(PhotoProcessor.rotateQuarterTurn(landscape, portrait: true))
+        XCTAssertGreaterThan(upright.height, upright.width, "横图转完必须是竖幅")
+        XCTAssertEqual(upright.width, 30)
+        XCTAssertEqual(upright.height, 40)
+    }
+
+    func testQuarterTurnMakesPortraitIntoSavedLandscape() throws {
+        let portrait = makeImage(width: 30, height: 40)
+        let wide = try XCTUnwrap(PhotoProcessor.rotateQuarterTurn(portrait, portrait: false))
+        XCTAssertGreaterThan(wide.width, wide.height, "竖图转完必须是横幅")
+        XCTAssertEqual(wide.width, 40)
+        XCTAssertEqual(wide.height, 30)
+    }
+
+    func testPortraitAngleDecidesFrameFromAngleParity() {
+        // 0 / 180 是横拍，90 / 270 是竖拍——后处理按这个奇偶判断画幅。
+        XCTAssertTrue(90 % 180 != 0)
+        XCTAssertTrue(270 % 180 != 0)
+        XCTAssertFalse(0 % 180 != 0)
+        XCTAssertFalse(180 % 180 != 0)
+    }
+}

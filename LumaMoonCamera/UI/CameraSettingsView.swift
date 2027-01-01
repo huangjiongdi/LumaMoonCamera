@@ -121,7 +121,7 @@ struct CameraSettingsView: View {
 
                 Section("拍摄方向") {
                     Toggle("识别拍摄方向 · 自动旋转照片", isOn: $camera.tuning.autoRotatePhotoEnabled)
-                    Text("打开后每次按下快门前都会读一次设备的真实姿态：竖拿、横拿、倒拿，甚至稍微斜着拿，都按当前姿态把画面转成正立的再出片，不再一律当竖拍处理。用的是系统的 RotationCoordinator，带地平线微倾斜补偿。关掉后恢复原来的固定竖拍行为。")
+                    Text("打开后每次按下快门前都会读一次设备的真实姿态（用系统的 RotationCoordinator，带地平线微倾斜补偿）：竖着拿存出来是竖幅，横着拿存出来是横幅，倒着拿也是正的。也就是说横拍的照片打开就是横的宽幅，竖拍的照片就是竖的高幅，而不是一律按竖的存。关掉后恢复原来的固定竖拍行为。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

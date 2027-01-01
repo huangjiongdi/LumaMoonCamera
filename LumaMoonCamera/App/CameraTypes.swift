@@ -629,6 +629,10 @@ struct ProcessingOptions {
     let nativeZoom: CGFloat
     var frameCount: Int = 1
     var sourceMetadata: [String: Any] = [:]
+    /// 按快门那一刻的输出连接旋转角（0 / 90 / 180 / 270）。90 / 270 表示竖拍、
+    /// 0 / 180 表示横拍；后处理用它兜底确认"画幅和持机方向一致"，
+    /// 免得系统连接没吃下角度时又存成竖图。
+    var captureAngle: Int = 90
 }
 
 enum GalleryEnhancement: String, CaseIterable, Identifiable {

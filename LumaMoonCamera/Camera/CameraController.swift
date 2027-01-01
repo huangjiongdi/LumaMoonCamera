@@ -390,7 +390,7 @@ final class CameraController: NSObject, ObservableObject {
             guard samplingIsHighRes, mode != .moon, currentResolution.rawValue < 48 else { return currentResolution }
             return .mp48
         }()
-        let options = ProcessingOptions(
+        var options = ProcessingOptions(
             mode: mode,
             resolution: captureResolution,
             model: selectedModel,
@@ -399,6 +399,9 @@ final class CameraController: NSObject, ObservableObject {
             displayZoom: displayZoom,
             nativeZoom: nativeZoom
         )
+        // 快门那一刻就把方向定下来：横拍给 0/180，竖拍给 90，倒拿给 270。
+        // 后面既写进输出连接，也交给后处理做"画幅跟方向一致"的兜底。
+        options.captureAngle = Int(currentCaptureAngle())
         // 默认单帧：拍照／超级像素／超级微距一律只拍一张，拍完立刻走
         // 「去噪 → 边缘锐化 → AI 超清 → 收尾锐化 → 边缘细节回注」，与 v2.2 行为一致。
         // 只有设置里手动打开「多帧合成（5 帧）」才会连拍 5 帧做配准平均；
@@ -451,9 +454,8 @@ final class CameraController: NSObject, ObservableObject {
                 }
                 // 拍摄母版按档位决定：只有 1× 主摄走 48MP，其余固定 12MP。
                 _ = self.prepareHighResolutionCapture(display: options.displayZoom, mode: options.mode)
-                // 快门按下前先认一次方向：横拿/倒拿/斜一点拿都按真实姿态出正立画面。
-                self.applyCaptureRotationAngle(device: self.videoDeviceInput?.device,
-                                               enabled: options.tuning.autoRotatePhotoEnabled)
+                // 快门按下前先认一次方向：横拿出横幅、竖拿出竖幅、倒拿出正立画面。
+                self.applyCaptureRotationAngle(CGFloat(options.captureAngle))
                 for _ in 0..<count {
                     guard let settings = self.makePhotoSettings(options: options) else {
                         self.finishGroupWithError(groupID, CameraError.captureSettingsUnavailable)
@@ -616,44 +618,66 @@ final class CameraController: NSObject, ObservableObject {
     // MARK: - 拍摄方向识别
 
     /// 设备真实姿态 → 照片输出的旋转角度。iOS 17 起官方推荐 `RotationCoordinator`：
-    /// 它按重力向量算出"让画面正立"的角度（竖拿 90°、横拿 0°/180°、倒拿 270°），
-    /// 还带地平线微倾斜补偿。之前这里一律钉死 90°，所以横着拿拍出来是躺倒的。
+    /// 竖拿约 90°、横拿 0°/180°、倒拿 270°，还带地平线微倾斜补偿。方向要跟着持机方式变：
+    /// 横着拿存出来就是横的宽幅，竖着拿存出来就是竖的高幅，而不是一律竖拍。
+    /// 关键点：coordinator 必须拿真实的预览层来建，传 nil 时它只会给默认角（等于又回到固定竖拍）。
     private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
     private var rotationCoordinatorDeviceID: String?
+    private weak var previewLayerRef: AVCaptureVideoPreviewLayer?
 
-    /// 必须在 sessionQueue 上调用：每次按快门前把输出连接转到当前姿态对应的角度。
-    private func applyCaptureRotationAngle(device: AVCaptureDevice?, enabled: Bool) {
-        dispatchPrecondition(condition: .onQueue(sessionQueue))
-        guard let connection = photoOutput.connection(with: .video) else { return }
-        let angle: CGFloat
-        if enabled, let device {
-            if rotationCoordinator == nil || rotationCoordinatorDeviceID != device.uniqueID {
-                // previewLayer 传 nil 是官方允许的：拍摄角度不依赖预览层布局。
-                rotationCoordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
-                rotationCoordinatorDeviceID = device.uniqueID
-            }
-            angle = rotationCoordinator?.videoRotationAngleForHorizonLevelCapture ?? Self.fallbackRotationAngle()
-        } else {
-            angle = 90
-        }
-        if connection.isVideoRotationAngleSupported(angle),
-           abs(connection.videoRotationAngle - angle) > 0.5 {
-            connection.videoRotationAngle = angle
-        }
+    /// 主线程调用：拿当前应该写入输出连接的旋转角（0 / 90 / 180 / 270）。
+    func currentCaptureAngle() -> CGFloat {
+        guard tuning.autoRotatePhotoEnabled else { return 90 }
+        rebuildRotationCoordinatorIfNeeded()
+        return rotationCoordinator?.videoRotationAngleForHorizonLevelCapture ?? Self.fallbackRotationAngle()
     }
 
-    /// 兜底：RotationCoordinator 不可用时按设备朝向推一个角度，仍然是"竖拿 90°"。
+    private func rebuildRotationCoordinatorIfNeeded() {
+        guard let device = videoDeviceInput?.device else {
+            rotationCoordinator = nil
+            rotationCoordinatorDeviceID = nil
+            return
+        }
+        guard rotationCoordinator == nil || rotationCoordinatorDeviceID != device.uniqueID else { return }
+        rotationCoordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: previewLayerRef)
+        rotationCoordinatorDeviceID = device.uniqueID
+    }
+
+    /// 必须在 sessionQueue 上调用：把输出连接转到这次拍摄算好的角度。
+    /// 角度在按快门那一刻（主线程）就算好了，这里只负责写进去——横拍连接是 0/180，
+    /// AVFoundation 便按横幅出片，存下来自然是横的。
+    private func applyCaptureRotationAngle(_ angle: CGFloat) {
+        dispatchPrecondition(condition: .onQueue(sessionQueue))
+        guard let connection = photoOutput.connection(with: .video) else { return }
+        let normalized = Self.normalizedAngle(angle)
+        guard connection.isVideoRotationAngleSupported(normalized),
+              abs(connection.videoRotationAngle - normalized) > 0.5 else { return }
+        connection.videoRotationAngle = normalized
+    }
+
+    /// 把任意角度归到 0 / 90 / 180 / 270，避免连接收到 89.6° 这种值后拒绝或出歪图。
+    private static func normalizedAngle(_ angle: CGFloat) -> CGFloat {
+        let quarter = (angle / 90).rounded()
+        let wrapped = quarter.truncatingRemainder(dividingBy: 4)
+        let positive = wrapped < 0 ? wrapped + 4 : wrapped
+        return positive * 90
+    }
+
+    /// 兜底：RotationCoordinator 不可用时按设备朝向推一个角度。
     private static func fallbackRotationAngle() -> CGFloat {
         switch UIDevice.current.orientation {
         case .portraitUpsideDown: return 270
-        case .landscapeRight: return 0
-        case .landscapeLeft: return 180
+        case .landscapeRight: return 180
+        case .landscapeLeft: return 0
         default: return 90
         }
     }
 
     func attachPreview(_ view: PreviewUIView) {
         previewView = view
+        // 记下真实预览层：RotationCoordinator 只有拿到它才会给出真正跟着持机方向变的角度。
+        previewLayerRef = view.previewLayer
+        rebuildRotationCoordinatorIfNeeded()
         let scale = currentPreviewScale
         view.applyZoomScale(scale)
     }

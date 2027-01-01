@@ -70,6 +70,18 @@ actor PhotoProcessor {
             }
         }
         guard var source = decoded.first else { throw ProcessingError.invalidImage }
+        // 画幅跟持机方向走：横拍就是横幅、竖拍就是竖幅。系统连接那条路已经按角度出片，
+        // 这里再按捕获角度核一次纵横比——万一某台机器的连接没吃下角度（历史机型会这样），
+        // 就把源图转 90° 补正，避免"明明横着拿，存出来还是一张竖图"。
+        var orientationNote: String?
+        let wantsPortrait = options.captureAngle % 180 != 0
+        let isPortraitPhoto = source.height > source.width
+        if wantsPortrait != isPortraitPhoto,
+           source.width * source.height <= 24_000_000,
+           let rotated = Self.rotateQuarterTurn(source, portrait: wantsPortrait) {
+            source = rotated
+            orientationNote = "画幅已按持机方向补正为\(wantsPortrait ? "竖幅" : "横幅")"
+        }
         var cropNote: String?
         if options.extraDigitalCrop > 1.001 {
             // Cropping 12 MP by 60x leaves ~0.3 MP, so every output pixel would be invented and the
@@ -298,6 +310,9 @@ actor PhotoProcessor {
         }
         if let heifSkippedNote {
             warning = [warning, heifSkippedNote].compactMap { $0 }.joined(separator: "；")
+        }
+        if let orientationNote {
+            warning = [orientationNote, warning].compactMap { $0 }.joined(separator: "；")
         }
         if let cropNote {
             warning = [cropNote, warning].compactMap { $0 }.joined(separator: "；")
@@ -558,6 +573,17 @@ actor PhotoProcessor {
         return output
     }
 
+    /// 把源图转 90° 到目标画幅方向。只在系统连接没按角度出片时用到，代价是一次小图旋转。
+    static func rotateQuarterTurn(_ image: CGImage, portrait: Bool) -> CGImage? {
+        let ci = CIImage(cgImage: image)
+        // portrait 为目标：当前是横幅，顺时针转 90°；反之逆时针转 90° 回到横幅。
+        let oriented = ci.oriented(portrait ? .right : .left)
+        let extent = oriented.extent.integral
+        guard let output = CIContext(options: [.cacheIntermediates: false])
+            .createCGImage(oriented, from: extent) else { return nil }
+        return output
+    }
+
     private func centerCrop(_ image: CGImage, factor: CGFloat) throws -> CGImage {        let width = CGFloat(image.width) / factor
         let height = CGFloat(image.height) / factor
         let rect = CGRect(x: (CGFloat(image.width) - width) / 2, y: (CGFloat(image.height) - height) / 2, width: width, height: height).integral
@@ -586,7 +612,7 @@ actor PhotoProcessor {
             case .macro: modeName = "super-macro"
             case .moon: modeName = "moon"
             }
-            let comment = "LumaMoonCamera | version=2.9 | mode=\(modeName) | model=\(options.model.id) | engine=\(usedModel ? "coreml" : "compatibility-fallback") | displayZoom=\(String(format: "%.3f", Double(options.displayZoom)))x | nativeZoom=\(String(format: "%.3f", Double(options.nativeZoom)))x | softwareCrop=\(String(format: "%.3f", Double(options.extraDigitalCrop)))x | output=\(image.width)x\(image.height) | frames=\(options.frameCount) | multiFrameFusion=\(options.frameCount > 1 ? (options.mode == .moon ? "moon-alignment-only" : "five-frame-average") : "off") | detail=\(options.model.isGenerative ? "estimated-generative" : "estimated-conservative") | detailLevel=\(Int(options.tuning.detailLevel * 100)) | effortLevel=\(Int(options.tuning.effortLevel * 100)) | sharpDenoise=\(options.tuning.sharpDenoiseEnabled ? "on" : "off") | order=denoise>edgeSharpen(masked)>superres>fineSharpen>detailFusion(edge-masked) | denoiseLevel=\(Int(options.tuning.noiseReduction * 100)) | edgeSharpen=\(Int(options.tuning.edgeSharpenLevel * 100)) | sharpenLevel=\(Int(options.tuning.sharpening * 100)) | detailMix=\(Int(options.tuning.detailMixLevel * 100)) | highZoomEdgeBoost=\(options.tuning.highZoomEdgeBoost ? "on" : "off") | highZoomEIS=\(options.tuning.highZoomEISEnabled ? "on" : "off") | ultraTeleSmooth=\(options.tuning.ultraTeleSmoothEnabled ? "on" : "off")@zoom>=30 | ultraTeleSmoothLevel=\(Int(options.tuning.ultraTeleSmoothLevel * 100)) | postSuperresFlatSmooth=\(options.tuning.ultraTeleSmoothEnabled && options.displayZoom >= 30 ? "edge-masked" : "off") | tileSeamBlend=overlap-crossfade+luma-match | autoRotateCapture=\(options.tuning.autoRotatePhotoEnabled ? "device-pose" : "fixed-portrait") | backupRetained=\(options.tuning.keepAlbumCopyEnabled ? "album-copy-final-export" : "false") | moonRelief=\(syntheticMoon ? "synthetic-procedural-not-sensor-data" : "none")"
+            let comment = "LumaMoonCamera | version=3.0 | mode=\(modeName) | model=\(options.model.id) | engine=\(usedModel ? "coreml" : "compatibility-fallback") | displayZoom=\(String(format: "%.3f", Double(options.displayZoom)))x | nativeZoom=\(String(format: "%.3f", Double(options.nativeZoom)))x | softwareCrop=\(String(format: "%.3f", Double(options.extraDigitalCrop)))x | output=\(image.width)x\(image.height) | frames=\(options.frameCount) | multiFrameFusion=\(options.frameCount > 1 ? (options.mode == .moon ? "moon-alignment-only" : "five-frame-average") : "off") | detail=\(options.model.isGenerative ? "estimated-generative" : "estimated-conservative") | detailLevel=\(Int(options.tuning.detailLevel * 100)) | effortLevel=\(Int(options.tuning.effortLevel * 100)) | sharpDenoise=\(options.tuning.sharpDenoiseEnabled ? "on" : "off") | order=denoise>edgeSharpen(masked)>superres>fineSharpen>detailFusion(edge-masked) | denoiseLevel=\(Int(options.tuning.noiseReduction * 100)) | edgeSharpen=\(Int(options.tuning.edgeSharpenLevel * 100)) | sharpenLevel=\(Int(options.tuning.sharpening * 100)) | detailMix=\(Int(options.tuning.detailMixLevel * 100)) | highZoomEdgeBoost=\(options.tuning.highZoomEdgeBoost ? "on" : "off") | highZoomEIS=\(options.tuning.highZoomEISEnabled ? "on" : "off") | ultraTeleSmooth=\(options.tuning.ultraTeleSmoothEnabled ? "on" : "off")@zoom>=30 | ultraTeleSmoothLevel=\(Int(options.tuning.ultraTeleSmoothLevel * 100)) | postSuperresFlatSmooth=\(options.tuning.ultraTeleSmoothEnabled && options.displayZoom >= 30 ? "edge-masked" : "off") | tileSeamBlend=overlap-crossfade+luma-match | autoRotateCapture=\(options.tuning.autoRotatePhotoEnabled ? "device-pose" : "fixed-portrait") | captureAngle=\(options.captureAngle) | frame=\(options.captureAngle % 180 != 0 ? "portrait" : "landscape") | backupRetained=\(options.tuning.keepAlbumCopyEnabled ? "album-copy-final-export" : "false") | moonRelief=\(syntheticMoon ? "synthetic-procedural-not-sensor-data" : "none")"
 
             var metadata = options.sourceMetadata
             var tiff = metadata[kCGImagePropertyTIFFDictionary as String] as? [String: Any] ?? [:]

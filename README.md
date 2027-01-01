@@ -37,7 +37,7 @@
 - `P12_PASSWORD`：p12 密码。
 - `KEYCHAIN_PASSWORD`：临时构建钥匙串密码。
 
-证书和描述文件不进入 Git 历史。构建成功后 IPA、`SHA256SUMS.txt` 和 `model-report.json` 直接发布到 `v2.9` Release，不使用中间 Actions artifacts。
+证书和描述文件不进入 Git 历史。构建成功后 IPA、`SHA256SUMS.txt` 和 `model-report.json` 直接发布到 `v3.0` Release，不使用中间 Actions artifacts。
 
 ## v2.6：30× 以上先把颗粒抹平，再超清
 
@@ -120,6 +120,10 @@ brew install xcodegen
 xcodegen generate --spec project.yml
 ```
 ## 版本
+
+### v3.0
+- 画幅跟着持机方向：横拍存横幅、竖拍存竖幅、倒拿也正立。按快门时用 `RotationCoordinator`（真实预览层）取角度，写进输出连接，同时交给后处理再核一次纵横比，连接没吃下角度就转 90° 补正。
+- EXIF 新增 `captureAngle` 与 `frame=portrait|landscape`，可核对行为。
 
 ### v2.9
 - 分块接缝：逐块亮度对齐 + 重叠带交叉淡化。
