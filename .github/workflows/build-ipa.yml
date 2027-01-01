@@ -245,21 +245,21 @@ jobs:
           FILES=(artifacts/LumaMoonCamera-iPhone16ProMax.ipa artifacts/SHA256SUMS.txt artifacts/model-report.json)
           # 先建空的 release，再逐个 --clobber 上传：以前把三个文件和 create 放一起，
           # 大文件上传中途重试会撞 "ReleaseAsset.name already exists"（422）直接判负。
-          if ! gh release view v11.3 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create v11.3 \
+          if ! gh release view v11.4 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create v11.4 \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
-              --title 'Luma Moon Camera v11.3' \
-              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v11.3 changes three things. One, super moon now composes on a pure black backdrop: instead of blending the moon texture into the captured frame, the pipeline allocates a black canvas at the full working size and draws one whole full moon centred at 92 percent of the short edge. Light spill from street lamps, sky gradients and sensor white balance never reach the output, so the disc is one neutral grey tone and the background is true black. Any round light source counts, including a lamp or a ceiling light, and when no circle can be fitted the frame is still rendered as one moon instead of returning the raw capture. Two, there are now two moon clarity grades backed by two different built in textures: standard is softer and finer grained with a gentler two stage unsharp of 1.9 and 0.42 plus 1.0 and 0.30 at contrast 1.08, ultra is denser and harder with 2.4 and 0.60 plus 1.2 and 0.45 at contrast 1.16. The grade is picked in settings next to the moon output picker and is written to EXIF as moonClarity. Three, moon mode gains a 48 megapixel output option. Phase recognition stays removed, the relief is a synthetic library texture rather than sensor data, and EXIF records moonRelief=library-full-disc-synthesis-not-sensor-data together with moonBackdrop=black.'
+              --title 'Luma Moon Camera v11.4' \
+              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v11.4 changes three things. One, the physical lens now switches while the zoom wheel is still being dragged. The old path kept the current lens as long as its digital zoom could still cover the target factor, and it ran with publishUI false for the whole drag, so the lens only moved after the finger was lifted. That guard is gone and the lens handoff is now decided only by the hysteresis: a candidate lens is accepted after holding for 50 milliseconds, and a 120 millisecond cooldown follows each switch so sweeping quickly across a boundary does not thrash the session. Two, the super moon disc no longer fills the frame: the full disc is drawn at 70 percent of the short edge instead of 92 percent, so the moon hangs on a black field with black around it. Three, moon mode super resolution is capped at two times the source long edge instead of being pulled up to the selected pixel tier. The cap is judged on edge length, not area, so the 48 megapixel tier lands at roughly 6000 pixels on the long edge and the 100 megapixel tier is pulled down to 64. Moon frames are decoded at 4032 pixels so the 48 megapixel tier still has real headroom. The moon surface remains a synthetic library texture, not sensor data, and EXIF records moonRelief=library-full-disc-synthesis-not-sensor-data with moonBackdrop=black.'
           fi
           for file in "${FILES[@]}"; do
             for attempt in 1 2 3 4; do
-              if gh release upload v11.3 "$file" --repo "$GITHUB_REPOSITORY" --clobber; then
+              if gh release upload v11.4 "$file" --repo "$GITHUB_REPOSITORY" --clobber; then
                 break
               fi
               echo "upload retry $attempt for $file"
               sleep 10
             done
           done
-          gh release view v11.3 --repo "$GITHUB_REPOSITORY" --json url,assets
+          gh release view v11.4 --repo "$GITHUB_REPOSITORY" --json url,assets
 

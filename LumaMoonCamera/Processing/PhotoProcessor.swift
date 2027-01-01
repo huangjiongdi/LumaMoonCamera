@@ -26,7 +26,7 @@ actor PhotoProcessor {
             try autoreleasepool {
                 // 月亮要支持 5×–200× 裁切：工作尺寸放不到 2048，否则 40× 裁切后只剩几十像素。
                 // 3024 是 12MP 长边的七成多，三帧解码约 110 MB，仍在安全区内。
-                try decode(data, maximumDimension: options.mode == .moon ? 3024 : nil)
+                try decode(data, maximumDimension: options.mode == .moon ? 4032 : nil)
             }
         }
         var warning: String?
@@ -55,7 +55,7 @@ actor PhotoProcessor {
                 warning = "月面合成失败，已用单帧继续处理"
             }
             if synthesizedMoonTexture {
-                warning = [warning, "月面纹理取自内置\(options.tuning.moonClarity.title)母版（模拟效果，不是相机记录的真实月面）"]
+                warning = [warning, "月面纹理取自内置\(options.tuning.moonClarity.title)母版（模拟效果，不是相机记录的真实月面），超分封顶 2 倍"]
                     .compactMap { $0 }.joined(separator: "；")
             }
         } else if options.frameCount > 1 {
@@ -203,10 +203,16 @@ actor PhotoProcessor {
         // 模型条目自带的预设：精细 = 更密的分块重叠 + 双级锐化，快速 = 更少分块。两者都真实生效。
         effort = effort.adjusted(for: options.model.preset)
         let sharpDenoise = processingTuning.sharpDenoiseEnabled
+        // v11.4：月亮模式的超分在引擎这一层就封顶 2 倍（按边长）。
+        // 月盘来自内置母版，把 3024 的画布硬拉到 48MP 只是把同一张贴图铺得更开、更糊，
+        // 用户要求"只需要超清 2 倍"，所以直接把目标像素档压到"边长 ≤ 2× 源图"的最大一档。
+        let engineResolution = options.mode == .moon
+            ? Self.cappedMoonResolution(source: source, requested: options.resolution)
+            : options.resolution
         let output: CGImage
         var didUseModel = false
         do {
-            output = try engine.process(source, resolution: options.resolution, model: model,
+            output = try engine.process(source, resolution: engineResolution, model: model,
                                         tuning: processingTuning, effort: effort,
                                         preDenoise: sharpDenoise, detailSource: source,
                                         progress: { value in
@@ -221,7 +227,7 @@ actor PhotoProcessor {
             for alternative in [SuperResolutionModelDefinition.default,
                                 SuperResolutionModelDefinition.allBase.last].compactMap({ $0 }) {
                 guard alternative.id != model.id else { continue }
-                if let image = try? engine.process(source, resolution: options.resolution,
+                if let image = try? engine.process(source, resolution: engineResolution,
                                                    model: alternative, tuning: processingTuning,
                                                    effort: effort, preDenoise: sharpDenoise,
                                                    detailSource: source,
@@ -267,7 +273,16 @@ actor PhotoProcessor {
                 finalImage = softened
             }
         }
-        let requestedPixels = options.resolution.pixelCount
+        // v11.4：超级月亮的超分只做 2 倍（按边长），不再把月盘往目标像素硬拉。
+        // 月盘本来就是内置母版画出来的，往上继续放大只是把同一张贴图铺得更开、更糊，
+        // 用户的原话是"月亮超清拉太大了，不要拉太满，只需要超清 2 倍"。
+        let requestedPixels: Int
+        if options.mode == .moon {
+            // 月亮模式不再做二次上采样：引擎已经按 2 倍边长封顶出图，再拉一次只会更糊。
+            requestedPixels = output.width * output.height
+        } else {
+            requestedPixels = options.resolution.pixelCount
+        }
         if requestedPixels > output.width * output.height {
             progress(0.93)
             // 400MP is a 1.6 GB canvas; CoreGraphics or the allocator can refuse it on device. Walk
@@ -293,8 +308,9 @@ actor PhotoProcessor {
                         .compactMap { $0 }.joined(separator: "；")
                 } else {
                     let srPixels = Double(output.width * output.height) / 1_000_000
-                    warning = [warning, String(format: "%dMP 输出由 %.0fMP 超分母版上采样得到",
-                                               requestedPixels / 1_000_000, srPixels)]
+                    let capNote = options.mode == .moon ? "（月亮模式超分封顶 2 倍）" : ""
+                    warning = [warning, String(format: "%dMP 输出由 %.0fMP 超分母版上采样得到%@",
+                                               requestedPixels / 1_000_000, srPixels, capNote)]
                         .compactMap { $0 }.joined(separator: "；")
                 }
             } else {
@@ -658,6 +674,24 @@ actor PhotoProcessor {
         return cropped
     }
 
+    /// 月亮模式的超分上限：目标像素档不得让输出边长超过源图的 2 倍。
+    /// 12/24/48/50/64/100MP 里挑"面积 ≤ (2×长边)²"的最大一档，再与用户所选档取小。
+    private static func cappedMoonResolution(source: CGImage, requested: OutputResolution) -> OutputResolution {
+        let sourceLongEdge = Double(max(source.width, source.height))
+        let limitEdge = sourceLongEdge * 2
+        // 4:3 画布的长边 = sqrt(面积 × 3/4)。按**边长**判，不按面积判，
+        // 否则 64MP 这种面积勉强过关、边长却超过 2 倍的档位会被误选进来。
+        func longEdge(_ resolution: OutputResolution) -> Double {
+            (Double(resolution.pixelCount) * 3.0 / 4.0).squareRoot()
+        }
+        let ascending = [OutputResolution.mp12, .mp24, .mp48, .mp50, .mp64, .mp100]
+            .sorted { $0.pixelCount < $1.pixelCount }
+        guard let best = ascending.last(where: { longEdge($0) <= limitEdge }) else {
+            return .mp12
+        }
+        return best.pixelCount < requested.pixelCount ? best : requested
+    }
+
     private func encode(_ image: CGImage, jpeg: Bool, options: ProcessingOptions, usedModel: Bool, syntheticMoon: Bool, moonPhase: String?) throws -> (data: Data, usedJPEGFallback: Bool) {
         if !jpeg, let data = encode(image, type: .heic, quality: 0.94, options: options, usedModel: usedModel, syntheticMoon: syntheticMoon, moonPhase: moonPhase) {
             return (data, false)
@@ -679,7 +713,7 @@ actor PhotoProcessor {
             case .macro: modeName = "super-macro"
             case .moon: modeName = "moon"
             }
-            let comment = "LumaMoonCamera | version=11.3 | mode=\(modeName) | model=\(options.model.id) | engine=\(usedModel ? "coreml" : "compatibility-fallback") | displayZoom=\(String(format: "%.3f", Double(options.displayZoom)))x | nativeZoom=\(String(format: "%.3f", Double(options.nativeZoom)))x | softwareCrop=\(String(format: "%.3f", Double(options.extraDigitalCrop)))x | output=\(image.width)x\(image.height) | frames=\(options.frameCount) | multiFrameFusion=\(options.frameCount > 1 ? (options.mode == .moon ? "moon-alignment-only" : "five-frame-average") : "off") | detail=\(options.model.isGenerative ? "estimated-generative" : "estimated-conservative") | detailLevel=\(Int(options.tuning.detailLevel * 100)) | effortLevel=\(Int(options.tuning.effortLevel * 100)) | sharpDenoise=\(options.tuning.sharpDenoiseEnabled ? "on" : "off") | order=denoise>edgeSharpen(masked)>superres>fineSharpen>detailFusion(edge-masked) | denoiseLevel=\(Int(options.tuning.noiseReduction * 100)) | edgeSharpen=\(Int(options.tuning.edgeSharpenLevel * 100)) | sharpenLevel=\(Int(options.tuning.sharpening * 100)) | detailMix=\(Int(options.tuning.detailMixLevel * 100)) | highZoomEdgeBoost=\(options.tuning.highZoomEdgeBoost ? "on" : "off") | highZoomEIS=\(options.tuning.highZoomEISEnabled ? "on" : "off") | ultraTeleSmooth=\(options.tuning.ultraTeleSmoothEnabled ? "on" : "off")@zoom>=30 | ultraTeleSmoothLevel=\(Int(options.tuning.ultraTeleSmoothLevel * 100)) | postSuperresFlatSmooth=\(options.tuning.ultraTeleSmoothEnabled && options.displayZoom >= 30 ? "edge-masked" : "off") | tileSeamBlend=overlap-crossfade+luma-match | antiAliasStairSteps=blur0.55+unsharp1.3@0.09(@zoom>=25) | autoRotateCapture=\(options.tuning.autoRotatePhotoEnabled ? "device-pose" : "fixed-portrait") | captureAngle=\(options.captureAngle) | frame=\(options.captureAngle % 180 != 0 ? "portrait" : "landscape") | backupRetained=\(options.tuning.keepAlbumCopyEnabled ? "album-copy-final-export" : "false") | moonRelief=\(syntheticMoon ? "library-full-disc-synthesis-not-sensor-data" : "none") | moonClarity=\(options.tuning.moonClarity.rawValue) | moonPhase=full-disc | moonBackdrop=black | stabilizationLevel=\(options.stabilizationLevel.title) | stabilizationGain=\(String(format: "%.2f", Double(options.stabilizationLevel.profile.gain(displayZoom: options.displayZoom)))) | moonReliefMode=black-backdrop-full-disc | moonPhasePriority=\(options.moonPhasePriority.rawValue)"
+            let comment = "LumaMoonCamera | version=11.4 | mode=\(modeName) | model=\(options.model.id) | engine=\(usedModel ? "coreml" : "compatibility-fallback") | displayZoom=\(String(format: "%.3f", Double(options.displayZoom)))x | nativeZoom=\(String(format: "%.3f", Double(options.nativeZoom)))x | softwareCrop=\(String(format: "%.3f", Double(options.extraDigitalCrop)))x | output=\(image.width)x\(image.height) | frames=\(options.frameCount) | multiFrameFusion=\(options.frameCount > 1 ? (options.mode == .moon ? "moon-alignment-only" : "five-frame-average") : "off") | detail=\(options.model.isGenerative ? "estimated-generative" : "estimated-conservative") | detailLevel=\(Int(options.tuning.detailLevel * 100)) | effortLevel=\(Int(options.tuning.effortLevel * 100)) | sharpDenoise=\(options.tuning.sharpDenoiseEnabled ? "on" : "off") | order=denoise>edgeSharpen(masked)>superres>fineSharpen>detailFusion(edge-masked) | denoiseLevel=\(Int(options.tuning.noiseReduction * 100)) | edgeSharpen=\(Int(options.tuning.edgeSharpenLevel * 100)) | sharpenLevel=\(Int(options.tuning.sharpening * 100)) | detailMix=\(Int(options.tuning.detailMixLevel * 100)) | highZoomEdgeBoost=\(options.tuning.highZoomEdgeBoost ? "on" : "off") | highZoomEIS=\(options.tuning.highZoomEISEnabled ? "on" : "off") | ultraTeleSmooth=\(options.tuning.ultraTeleSmoothEnabled ? "on" : "off")@zoom>=30 | ultraTeleSmoothLevel=\(Int(options.tuning.ultraTeleSmoothLevel * 100)) | postSuperresFlatSmooth=\(options.tuning.ultraTeleSmoothEnabled && options.displayZoom >= 30 ? "edge-masked" : "off") | tileSeamBlend=overlap-crossfade+luma-match | antiAliasStairSteps=blur0.55+unsharp1.3@0.09(@zoom>=25) | autoRotateCapture=\(options.tuning.autoRotatePhotoEnabled ? "device-pose" : "fixed-portrait") | captureAngle=\(options.captureAngle) | frame=\(options.captureAngle % 180 != 0 ? "portrait" : "landscape") | backupRetained=\(options.tuning.keepAlbumCopyEnabled ? "album-copy-final-export" : "false") | moonRelief=\(syntheticMoon ? "library-full-disc-synthesis-not-sensor-data" : "none") | moonClarity=\(options.tuning.moonClarity.rawValue) | moonPhase=full-disc | moonBackdrop=black | stabilizationLevel=\(options.stabilizationLevel.title) | stabilizationGain=\(String(format: "%.2f", Double(options.stabilizationLevel.profile.gain(displayZoom: options.displayZoom)))) | moonReliefMode=black-backdrop-full-disc | moonPhasePriority=\(options.moonPhasePriority.rawValue)"
 
             var metadata = options.sourceMetadata
             var tiff = metadata[kCGImagePropertyTIFFDictionary as String] as? [String: Any] ?? [:]

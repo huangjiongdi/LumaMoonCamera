@@ -168,12 +168,13 @@ enum MoonPhaseRenderer {
     /// 原图像素一个都不参与，月亮就是一个颜色、一整轮、背景纯黑。
     ///
     /// - Parameters:
-    ///   - diameterRatio: 月盘直径占画面短边的比例。默认 0.92——"一整个圆月亮"，四周留一圈黑边。
+    ///   - diameterRatio: 月盘直径占画面短边的比例。v11.4 从 0.92 收到 0.70——
+    ///   用户实测原尺寸"拉太满"，一整轮月亮顶到画幅边缘；70% 才是"一轮月亮悬在黑底上"的构图。
     ///   - strength: 贴图在月盘内的覆盖强度，默认 0.99（留 1% 防止边缘出现硬切口）。
     static func renderFullDisc(width: Int,
                                height: Int,
                                clarity: MoonClarity,
-                               diameterRatio: Double = 0.92,
+                               diameterRatio: Double = 0.70,
                                strength: Double = 0.99) -> CGImage? {
         guard width > 16, height > 16,
               let space = CGColorSpace(name: CGColorSpace.sRGB),

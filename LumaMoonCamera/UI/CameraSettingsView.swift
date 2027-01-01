@@ -138,14 +138,14 @@ struct CameraSettingsView: View {
                         get: { camera.tuning.adaptiveLensEnabled },
                         set: { camera.setAdaptiveLens($0) }
                     ))
-                    Text("关闭（默认）：镜头只由倍率决定，不看距离。打开后按对焦距离分三档直接切换三颗物理镜头：贴得很近时 1× 以上改用主摄（长焦这个距离合不上焦）；常规距离 0.5–0.9× 超广角、1× 以上主摄、5× 起长焦；距离很远时 0.65–0.9× 直接上长焦。这是直接切镜头，切的那一下有生硬感，取景框会盖一层 120ms 黑遮罩把丢的两帧挡住。注意：这个开关只在非线性变焦关着时才决定镜头；两个都开时以非线性变焦优先，整机走虚拟多摄连续推近，自适应不生效（非线性变焦优先是 v11.2 按你的要求回的 v10.1 行为）。切换开关会重新加载相机会话（约一秒，画面黑一下），不需要退出 App。")
+                    Text("关闭（默认）：镜头只由倍率决定，不看距离。打开后按对焦距离分三档直接切换三颗物理镜头：贴得很近时 1× 以上改用主摄（长焦这个距离合不上焦）；常规距离 0.5–0.9× 超广角、1× 以上主摄、5× 起长焦；距离很远时 0.65–0.9× 直接上长焦。这是直接切镜头，切的那一下有生硬感，取景框会盖一层 120ms 黑遮罩把丢的两帧挡住。v11.4 起拖动轮盘时就会切，不用等松手：候选镜头坚持 50ms 即放行，换完有 120ms 冷却，快速扫过边界不会乱切。注意：这个开关只在非线性变焦关着时才决定镜头；两个都开时以非线性变焦优先，整机走虚拟多摄连续推近，自适应不生效（非线性变焦优先是 v11.2 按你的要求回的 v10.1 行为）。切换开关会重新加载相机会话（约一秒，画面黑一下），不需要退出 App。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
                 Section("月面纹理（v11.3 起：纯黑底 + 一整轮满月）") {
-                    Text("超级月亮不再识别月相，也不再往原画面上叠贴图。按下快门后直接新建一张纯黑画布，在正中画一整轮直径占短边 92% 的满月：路灯的高光溢出、天空渐变、传感器偏色全都不参与成片，所以月亮只有一个颜色、背景是纯黑。只要画面里有圆形光源就出月亮，圆灯、圆盘灯、天花板灯都算；连圆边都拟合不到（云遮、过曝、手抖糊成团）也照样按满月出图，不会退回原图交差。")
+                    Text("超级月亮不再识别月相，也不再往原画面上叠贴图。按下快门后直接新建一张纯黑画布，在正中画一整轮直径占短边 70% 的满月（四周留黑，不顶到画幅边缘）：路灯的高光溢出、天空渐变、传感器偏色全都不参与成片，所以月亮只有一个颜色、背景是纯黑。只要画面里有圆形光源就出月亮，圆灯、圆盘灯、天花板灯都算；连圆边都拟合不到（云遮、过曝、手抖糊成团）也照样按满月出图，不会退回原图交差。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -153,7 +153,7 @@ struct CameraSettingsView: View {
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("环形山：标准档走单级偏柔的两级 unsharp（1.9/0.42 + 1.0/0.30，对比 1.08），超高清档压到 2.4/0.60 + 1.2/0.45、对比 1.16，再交给超分模型放大。母版是内置月面纹理，属于模拟效果、不是这台设备的传感器记录，EXIF 里照实标了 library-full-disc-synthesis-not-sensor-data。")
+                    Text("环形山：标准档走单级偏柔的两级 unsharp（1.9/0.42 + 1.0/0.30，对比 1.08），超高清档压到 2.4/0.60 + 1.2/0.45、对比 1.16，再交给超分模型放大，但超分按“输出长边不超过母版 2 倍”封顶，不再往大像素硬拉。母版是内置月面纹理，属于模拟效果、不是这台设备的传感器记录，EXIF 里照实标了 library-full-disc-synthesis-not-sensor-data。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -263,7 +263,7 @@ struct CameraSettingsView: View {
                             ForEach(camera.mode.resolutions) { Text($0.title).tag($0) }
                         }
                         .pickerStyle(.segmented)
-                        Text("超级月亮有 12MP / 24MP / 48MP 三档。月盘是内置母版画出来的，48MP 画布能让环形山壁吃下超清的锐化增益，不是把传感器像素硬拉大。")
+                        Text("超级月亮有 12MP / 24MP / 48MP 三档，但超分按「输出长边 ≤ 母版 2 倍」封顶：48MP 档实际长边约 6000px（约 1.5 倍），100MP 档会自动压到 64MP。月盘是内置母版画出来的，往上继续拉只是把同一张贴图铺得更开、更糊。")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)

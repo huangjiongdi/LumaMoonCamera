@@ -1065,19 +1065,13 @@ final class CameraController: NSObject, ObservableObject {
             let native = min(maximumNative, max(0.5, requested / lensForRequest.displayBase))
             plan = CameraZoomPlan(lens: lensForRequest, nativeFactor: native, extraCrop: 1)
         }
-        // 拖动阶段优先流畅：换 input 会重配 session、视频流中断几百毫秒，观感就是「一卡一抽」。
-        // 只要当前这颗镜头靠数字变焦还能覆盖目标倍率，就先不换，松手（publishUI）那一刻再落定。
-        if !forceSwitch, let current = videoDeviceInput?.device, current !== physicalDevices[plan.lens] {
-            let base = max(0.5, lockedLens.displayBase)
-            let neededNative = requested / base
-            let cap = min(current.activeFormat.videoMaxZoomFactor, current.maxAvailableVideoZoomFactor)
-            let floorNative = max(0.1, current.minAvailableVideoZoomFactor)
-            if neededNative >= floorNative - 0.001, neededNative <= cap + 0.001 {
-                applyNativeZoom(neededNative, on: current, smooth: false)
-                handoffHoldDevice = nil
-                return
-            }
-        }
+        // v11.4：拖动中也真的切镜头。
+        //
+        // 旧逻辑在这里"只要现镜头靠数字变焦还能覆盖目标倍率就先不换"，而拖动全程
+        // publishUI 都是 false，于是整段滑动都被这句话拦住，镜头一直到松手才动——
+        // 用户的原话就是"必须滑动轮盘松手后才切镜头"。
+        // 现在能不能切只由 `settledLens` 的迟滞决定（坚持 0.05s + 冷却 0.12s），
+        // 一旦放行就立刻换 input，滑轮盘时镜头是跟着倍率走的。
         let lensChanged = lensForRequest != lockedLens
         guard switchToLens(plan.lens, display: requested) else {
             DispatchQueue.main.async { self.statusMessage = "该焦段的物理镜头暂不可用" }
@@ -1357,9 +1351,12 @@ final class CameraController: NSObject, ObservableObject {
     private var candidateLens: ZoomLens?
     private var candidateSince: CFTimeInterval = 0
     /// 候选必须坚持这么久才允许真的换 input：手指快速扫过边界时不切，省掉一次 session 重配。
-    private static let lensCandidateHold: CFTimeInterval = 0.12
+    /// v11.4 从 0.12 收到 0.05——用户要求"边滑轮盘边切镜头"，50ms 在 60fps 上只有 3 帧，
+    /// 手指一停就切，快速扫过仍不会乱切。
+    private static let lensCandidateHold: CFTimeInterval = 0.05
     /// 换完镜头的冷却期：这段时间内绝不再换，边界抖动不会造成连续抽帧。
-    private static let lensSwitchCooldown: CFTimeInterval = 0.28
+    /// v11.4 从 0.28 收到 0.12：冷却太长会让"滑回去"也要等，手感和倍率脱节。
+    private static let lensSwitchCooldown: CFTimeInterval = 0.12
 
     private func resetLensHysteresis() {
         candidateLens = nil
