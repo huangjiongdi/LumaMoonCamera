@@ -188,8 +188,10 @@ struct CameraSettingsView: View {
 
                 Section("极致防抖（传感器反向抵消）") {
                     Toggle("极致防抖 · 20× 以上抵消手持摇动",
-                           isOn: Binding(get: { camera.tuning.extremeStabilizationEnabled },
-                                         set: { camera.setExtremeStabilization($0) }))
+                           isOn: $camera.tuning.extremeStabilizationEnabled)
+                        .onChange(of: camera.tuning.extremeStabilizationEnabled) { _ in
+                            camera.setExtremeStabilization(camera.tuning.extremeStabilizationEnabled)
+                        }
                     Text("打开后，20× 以上会以每秒 60 次读取手机姿态传感器，实时算出这一瞬间手持摇动了多少，再给一个等量相反的平移和微旋把它抵消：取景框里先反向对齐再显示，成片再按快门瞬间的残余量补一次，所以看到的就是稳的。画面允许慢一点（处理上限 2 秒），换的是极致稳定。关掉就完全不读传感器、单帧快出。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)

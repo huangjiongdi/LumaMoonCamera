@@ -431,8 +431,6 @@ final class CameraController: NSObject, ObservableObject {
             await MainActor.run {
                 if self.mode == .moon {
                     self.statusMessage = "正在拍摄月亮对齐帧"
-                } else if extremeStab {
-                    self.statusMessage = "极致防抖：连拍 3 帧做抖动手持配准"
                 } else if count > 1 {
                     self.statusMessage = "正在连拍 \(count) 帧（多帧合成已开启）"
                 } else {
@@ -926,10 +924,11 @@ final class CameraController: NSObject, ObservableObject {
     /// 切换非线性变焦：一定会重启会话并重新加载相机设备（虚拟多摄 ↔ 物理三镜头）。
     /// 设置页开关：极致防抖是"即时生效"的，不需要重启会话——它只是开始/停止读传感器。
     func setExtremeStabilization(_ enabled: Bool) {
-        guard tuning.extremeStabilizationEnabled != enabled else { return }
-        tuning.extremeStabilizationEnabled = enabled
+        let changed = tuning.extremeStabilizationEnabled != enabled
+        if changed { tuning.extremeStabilizationEnabled = enabled }
         persistSettings()
         refreshMotionStabilization()
+        guard changed else { return }
         statusMessage = enabled
             ? "极致防抖已开启：20× 以上按传感器反向抵消手持摇动"
             : "极致防抖已关闭：回到纯设备防抖"

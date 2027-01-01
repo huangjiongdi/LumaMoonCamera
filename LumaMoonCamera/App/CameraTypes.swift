@@ -320,6 +320,8 @@ struct CaptureTuning: Equatable, Codable {
     var keepAlbumCopyEnabled = true
     /// 实时 AI 超清望远：30× 以上预览框上方胶囊，可随时开关。
     var realtimeSuperResEnabled = true
+    /// 实时超清用哪一只模型（10 款真实轻量权重之一，空串＝默认最快那只）。
+    var realtimeSuperResModelID = ""
     /// 非线性变焦：默认关闭。关闭时按倍率固定分段锁镜头（0.5–0.9 超广角、1–4.9 主摄、
     /// 5–300 长焦），跨段直接换 input。打开后整台相机改接虚拟多摄像（triple / dual wide），
     /// 由 AVFoundation 自己在传感器之间交接，倍率 0.5→300 是连续推近，不跳。
@@ -368,6 +370,7 @@ struct CaptureTuning: Equatable, Codable {
          extremeStabilizationEnabled: Bool = false,
          keepAlbumCopyEnabled: Bool = true,
          realtimeSuperResEnabled: Bool = true,
+         realtimeSuperResModelID: String = "",
          detailMixLevel: Double = 0.55) {
         self.exposureBias = exposureBias
         self.manualExposureEnabled = manualExposureEnabled
@@ -395,6 +398,7 @@ struct CaptureTuning: Equatable, Codable {
         self.extremeStabilizationEnabled = extremeStabilizationEnabled
         self.keepAlbumCopyEnabled = keepAlbumCopyEnabled
         self.realtimeSuperResEnabled = realtimeSuperResEnabled
+        self.realtimeSuperResModelID = realtimeSuperResModelID
         self.detailMixLevel = detailMixLevel
     }
 }
@@ -407,7 +411,7 @@ extension CaptureTuning {
         case detailLevel, effortLevel, edgeSharpenLevel, highZoomEdgeBoost
         case sharpDenoiseEnabled, highZoomEISEnabled, multiFrameFusionEnabled
         case ultraTeleSmoothEnabled, ultraTeleSmoothLevel, keepAlbumCopyEnabled
-        case realtimeSuperResEnabled, autoRotatePhotoEnabled
+        case realtimeSuperResEnabled, realtimeSuperResModelID, autoRotatePhotoEnabled
         case nonlinearZoomEnabled, adaptiveLensEnabled, extremeStabilizationEnabled
         case detailMixLevel
     }
@@ -453,6 +457,9 @@ extension CaptureTuning {
         adaptiveLensEnabled = flag(.adaptiveLensEnabled, base.adaptiveLensEnabled)
         keepAlbumCopyEnabled = flag(.keepAlbumCopyEnabled, base.keepAlbumCopyEnabled)
         realtimeSuperResEnabled = flag(.realtimeSuperResEnabled, base.realtimeSuperResEnabled)
+        realtimeSuperResModelID = (try? container.decodeIfPresent(String.self,
+                                                                  forKey: .realtimeSuperResModelID))
+            ?? base.realtimeSuperResModelID
         detailMixLevel = number(.detailMixLevel, base.detailMixLevel)
     }
 
@@ -484,6 +491,7 @@ extension CaptureTuning {
         try container.encode(adaptiveLensEnabled, forKey: .adaptiveLensEnabled)
         try container.encode(keepAlbumCopyEnabled, forKey: .keepAlbumCopyEnabled)
         try container.encode(realtimeSuperResEnabled, forKey: .realtimeSuperResEnabled)
+        try container.encode(realtimeSuperResModelID, forKey: .realtimeSuperResModelID)
         try container.encode(detailMixLevel, forKey: .detailMixLevel)
     }
 }
