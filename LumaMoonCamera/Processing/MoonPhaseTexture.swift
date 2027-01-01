@@ -206,9 +206,13 @@ enum MoonPhaseRenderer {
         var cx = Double(width) / 2
         var cy = Double(height) / 2
         if let center {
+            // `MoonDisc.center` 是"原点左上"的图像坐标（y 向下），而这块位图的行号是 y 向上、
+            // 首行在底部。方向不换算，月亮就会出现在光源的上下镜像位置——用户看到的
+            // "按光源生成却没对准"有一半来自这里。所以先翻一次 y，再做边界收拢。
+            let bitmapY = Double(height) - Double(center.y)
             // 光源靠边时把月盘拉回画内，避免月亮被切掉一半。
             cx = min(Double(width) - radius * 1.02, max(radius * 1.02, Double(center.x)))
-            cy = min(Double(height) - radius * 1.02, max(radius * 1.02, Double(center.y)))
+            cy = min(Double(height) - radius * 1.02, max(radius * 1.02, bitmapY))
         }
         let feather = max(1.2, radius * 0.018)
         let window = clarity.contrastWindow

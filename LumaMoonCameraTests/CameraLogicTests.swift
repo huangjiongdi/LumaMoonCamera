@@ -50,9 +50,10 @@ final class CameraLogicTests: XCTestCase {
                        CameraZoomPlan(lens: .ultraWide, nativeFactor: 1, extraCrop: 1))
         XCTAssertEqual(CameraZoomMapping.plan(requested: 2, mode: .macro, maximumNative: 16),
                        CameraZoomPlan(lens: .ultraWide, nativeFactor: 4, extraCrop: 1))
-        // 60× 除以 0.5× 底座 = 120×，超出设备上限就收到上限，仍然留在超广角。
+        // 60× 除以 0.5× 底座 = 120×，超出设备上限就收到 16×（= 8× 显示倍率），
+        // 剩下的 60/8 差额交给软件裁切补上——这就是"大焦段不再停住"的实现。
         XCTAssertEqual(CameraZoomMapping.plan(requested: 60, mode: .macro, maximumNative: 16),
-                       CameraZoomPlan(lens: .ultraWide, nativeFactor: 16, extraCrop: 1))
+                       CameraZoomPlan(lens: .ultraWide, nativeFactor: 16, extraCrop: 7.5))
         XCTAssertEqual(CaptureMode.macro.zoomStops.first ?? 0, 0.5)
         XCTAssertEqual(CaptureMode.macro.zoomStops.last ?? 0, 60)
         XCTAssertEqual(CaptureMode.macro.resolutions.first, .mp12)
@@ -235,21 +236,37 @@ final class CameraLogicTests: XCTestCase {
         // 5× 是长焦的光学底座：换镜头，但 native 仍是 1，画面不跳。
         XCTAssertEqual(CameraZoomMapping.plan(requested: 5, mode: .photo, maximumNative: 25),
                        CameraZoomPlan(lens: .tele, nativeFactor: 1, extraCrop: 1))
-        // 高倍率全部在这颗 5× 长焦内部做数字变焦；设备上限 25× 时 200× 收到 25×，仍不换镜头。
+        // 高倍率全部在这颗 5× 长焦内部做数字变焦；设备上限 25×（= 125× 显示）时，
+        // 200× 的前 125× 由设备走，剩下 200/125 = 1.6 交给软件裁切，镜头始终不换。
         XCTAssertEqual(CameraZoomMapping.plan(requested: 200, mode: .photo, maximumNative: 25),
-                       CameraZoomPlan(lens: .tele, nativeFactor: 25, extraCrop: 1))
+                       CameraZoomPlan(lens: .tele, nativeFactor: 25, extraCrop: 1.6))
         // 月亮模式同样锁 5× 长焦，5–200× 全在这颗镜头内部。
         XCTAssertEqual(CameraZoomMapping.plan(requested: 5, mode: .moon, maximumNative: 25),
                        CameraZoomPlan(lens: .tele, nativeFactor: 1, extraCrop: 1))
         XCTAssertEqual(CameraZoomMapping.plan(requested: 8, mode: .moon, maximumNative: 25),
                        CameraZoomPlan(lens: .tele, nativeFactor: 1.6, extraCrop: 1))
         XCTAssertEqual(CameraZoomMapping.plan(requested: 200, mode: .moon, maximumNative: 25),
-                       CameraZoomPlan(lens: .tele, nativeFactor: 25, extraCrop: 1))
-        // 设备上限压不住目标焦距时，native 收到上限，但仍然不换镜头、不加裁切。
+                       CameraZoomPlan(lens: .tele, nativeFactor: 25, extraCrop: 1.6))
+        // 设备上限压不住目标焦距时，native 收到上限，差额全部交给软件裁切（300 / (8×5) = 7.5），
+        // 倍率读数与画面继续推进，不会"停在当前焦段"。
         XCTAssertEqual(CameraZoomMapping.plan(requested: 300, mode: .photo, maximumNative: 8),
-                       CameraZoomPlan(lens: .tele, nativeFactor: 8, extraCrop: 1))
+                       CameraZoomPlan(lens: .tele, nativeFactor: 8, extraCrop: 7.5))
         // 月亮模式的显示倍率被夹在 5–200 之间。
         XCTAssertEqual(CameraZoomMapping.plan(requested: 2, mode: .moon, maximumNative: 25).nativeFactor, 1)
+    }
+
+    /// 用户实测提的那条：1× 必须落在主摄，2× 更是主摄，绝不能再是 0.5 超广角的数字放大。
+    func testOneXIsAlwaysTheWideCameraNeverTheUltraWide() {
+        let one = CameraZoomMapping.plan(requested: 1, mode: .photo, maximumNative: 25)
+        XCTAssertEqual(one.lens, .wide)
+        XCTAssertEqual(one.nativeFactor, 1, accuracy: 0.0001, "1× 必须是主摄的光学 1.0，不是超广角 2.0")
+        XCTAssertEqual(one.extraCrop, 1)
+        let two = CameraZoomMapping.plan(requested: 2, mode: .photo, maximumNative: 25)
+        XCTAssertEqual(two.lens, .wide)
+        XCTAssertEqual(two.nativeFactor, 2, accuracy: 0.0001)
+        let half = CameraZoomMapping.plan(requested: 0.5, mode: .photo, maximumNative: 25)
+        XCTAssertEqual(half.lens, .ultraWide)
+        XCTAssertEqual(half.nativeFactor, 1, accuracy: 0.0001)
     }
 
     func testLensBandBoundariesNeverAutoSwitchMidBand() {
@@ -1075,29 +1092,29 @@ final class AdaptiveLensTests: XCTestCase {
         XCTAssertFalse(try JSONDecoder().decode(CaptureTuning.self, from: stripped).adaptiveLensEnabled)
     }
 
-    func testVirtualCameraIsRequiredByEitherToggle() {
+    func testVirtualCameraIsNeverUsedInV12() {
+        // v12.0：虚拟多摄彻底退场。它猜不准 base（1× 落到超广角）、又会在设备上限处停住倍率，
+        // 这两条都被用户实测点出来了。现在四种开关组合一律走物理镜头。
         XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: false, adaptive: false),
                        "两个都关：只连物理镜头，按倍率分段锁定")
-        XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: false))
-        // 自适应镜头单独打开时不能走虚拟多摄：虚拟相机没法强制指定某一颗物理镜头，
-        // 那样"按距离换镜头"根本落不了地，只能挂物理镜头由 adaptiveLens 决定。
-        XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: false, adaptive: true))
-        // v11.2 回退到 v10.1 语义：只要非线性变焦打开就挂虚拟多摄。
-        // 用户实测 v11.1「开了非线性跟没开一样」——因为两个开关都开时虚拟多摄退场，
-        // 整段又回到按倍率锁物理镜头，非线性变焦形同摆设。
-        XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: true))
+        XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: false),
+                       "非线性变焦不再换设备类型，只表示连续数字变焦")
+        XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: false, adaptive: true),
+                       "自适应要按距离强制指定物理镜头，虚拟多摄落不了地")
+        XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: true))
     }
 }
 
 /// v9.0：非线性变焦 / 自适应镜头两个开关，以及自适应镜头的远近矩阵。
 final class ZoomRoutingTests: XCTestCase {
     func testVirtualCameraOnlyForNonlinearZoom() {
-        XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: false))
-        // v11.2：非线性变焦优先。两个都开也走虚拟多摄，非线性变焦才会真的连续推近。
-        XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: true))
-        XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: false, adaptive: true),
-                       "只开自适应时要按距离强制指定物理镜头，不能用虚拟多摄")
-        XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: false, adaptive: false))
+        // v12.0 起四个组合全是 false：镜头归属只由 ZoomLens / adaptiveLens 决定。
+        for nonlinear in [false, true] {
+            for adaptive in [false, true] {
+                XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: nonlinear, adaptive: adaptive),
+                               "nonlinear=\(nonlinear) adaptive=\(adaptive) 都不该接虚拟多摄")
+            }
+        }
     }
 
     private func lens(_ display: CGFloat, focus: Float) -> ZoomLens {

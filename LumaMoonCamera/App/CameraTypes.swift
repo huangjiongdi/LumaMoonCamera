@@ -848,19 +848,22 @@ enum CameraZoomMapping {
     /// 镜头方案：任一平滑开关打开就需要虚拟多摄像（整机重挂设备），
     /// 两个都关就只连物理镜头、按倍率分段锁定。
     static func usesVirtualCamera(nonlinear: Bool, adaptive: Bool) -> Bool {
-        // v11.2 回退到 v10.1 的语义（用户实测那版的非线性变焦是真的"有推进感"）：
-        // 只要"非线性变焦"打开就整机接虚拟多摄，0.5×–上限 由 AVFoundation 连续交接，
-        // 全程没有 input 切换、没有黑帧，镜头过渡是实打实的连续推近。
+        // v12.0：彻底不接虚拟多摄。这是"换一种方式"的落点，不是回退。
         //
-        // v11.0 之所以在上限之外"跟没开一样"，不是因为接了虚拟多摄，而是因为
-        // `virtualDisplayBase = 2` 的换算让设备因子提前一半触顶：display×2 撞上
-        // `maxAvailableVideoZoomFactor` 之后整段都不再变化。修正放在 CameraController：
-        // 触顶后的差额交给预览层放大与成片裁切，倍率读数继续走。
+        // 虚拟多摄在真机上有两个消不掉的毛病，都被用户实测点出来了：
+        // ① 它的 videoZoomFactor 1.0 到底对应哪颗 constituent，只能靠 base 去猜。
+        //    iPhone 16 Pro Max 报的首个切换点写着 1.0，实际基准是 2.0；猜错就正好是
+        //    "1× 还在用 0.5 那颗超广角、2× 才切到主摄"。
+        // ② display×base 撞上 maxAvailableVideoZoomFactor 之后整段倍率不再变化，
+        //    表现出来就是"滑到 30×、50× 就停住不动"。
         //
-        // 0.5×/1× 的错乱与这里无关，是 base 换算的问题，v11.0 已经按 factor = display×2 修好，
-        // 所以自适应同开也不会再把 1× 落到超广角的视野上。
+        // 现在改成三颗物理镜头 + 每颗镜头内部连续数字变焦：设备因子 = 显示倍率 / 镜头基准，
+        // 严格一一对应（0.5× 恒超广角、1× 恒主摄、5× 恒长焦）；设备因子触顶后的差额
+        // 交给预览放大与成片裁切继续推，倍率读数与画面都不会停。
+        // 非线性变焦开关从此只表示"连续数字变焦 + 拖动中实时切镜头"，不再决定设备类型。
+        _ = nonlinear
         _ = adaptive
-        return nonlinear
+        return false
     }
 
     /// 自适应镜头：按对焦位置分三档决定镜头归属（纯函数，便于核验）。
@@ -939,7 +942,11 @@ enum CameraZoomMapping {
         default: lens = ZoomLens.lens(forDisplay: display)
         }
         let native = min(maximum, max(0.5, display / lens.displayBase))
-        return CameraZoomPlan(lens: lens, nativeFactor: native, extraCrop: 1)
+        // 触顶后的差额交给软件裁切（预览放大 + 成片裁切）：这就是"滑到 30×/50× 不再停住"的来源。
+        // 设备还能覆盖就不裁切（extraCrop 恒 1），保证 5–25× 全在长焦的光学+数字变焦里完成。
+        let delivered = max(0.01, native * lens.displayBase)
+        let extra = max(1, display / delivered)
+        return CameraZoomPlan(lens: lens, nativeFactor: native, extraCrop: extra)
     }
 }
 

@@ -1061,9 +1061,11 @@ final class CameraController: NSObject, ObservableObject {
             maximumNative: maximumNative
         )
         if plan.lens != lensForRequest {
-            // 迟滞期间还留在旧镜头上：按旧镜头的基准换算倍率，超出的部分交给设备上限。
+            // 迟滞期间还留在旧镜头上：按旧镜头的基准换算倍率，超出的部分交给软件裁切。
             let native = min(maximumNative, max(0.5, requested / lensForRequest.displayBase))
-            plan = CameraZoomPlan(lens: lensForRequest, nativeFactor: native, extraCrop: 1)
+            let delivered = max(0.01, native * lensForRequest.displayBase)
+            plan = CameraZoomPlan(lens: lensForRequest, nativeFactor: native,
+                                  extraCrop: max(1, requested / delivered))
         }
         // v11.4：拖动中也真的切镜头。
         //
@@ -1085,10 +1087,12 @@ final class CameraController: NSObject, ObservableObject {
         }
         _ = lensChanged
         handoffHoldDevice = nil
-        // 锁定镜头方案下画面完全由设备变焦决定，预览层不再叠加放大，避免“设备没变、画面却跳”。
-        // 只在上一帧还带着放大时才复位，拖动中每帧都派发会平白多一次主线程调度。
-        if abs(currentPreviewScale - 1) > 0.01 {
-            DispatchQueue.main.async { self.applyPreviewScale(1) }
+        // 设备因子触顶后（比如 5× 长焦上限 25×、用户要 300×），差额这一段由预览层放大继续推。
+        // 以前这里硬写 1（"锁定镜头就不再放大"），于是 30× 以上画面纹丝不动、倍率却在涨——
+        // 用户说的"切到 30×、50× 就停在当前焦段"正是这条。上限 8× 是画质与推近的折中。
+        let previewScale = min(PreviewTransform.maxZoomScale, max(1, plan.extraCrop))
+        if abs(currentPreviewScale - previewScale) > 0.01 {
+            DispatchQueue.main.async { self.applyPreviewScale(previewScale) }
         }
         let nativeFactor = plan.nativeFactor
         let extraCrop = plan.extraCrop
