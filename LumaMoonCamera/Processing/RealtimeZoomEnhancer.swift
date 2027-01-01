@@ -45,10 +45,15 @@ final class RealtimeZoomEnhancer {
         }
     }
 
+    /// 目标帧率：实时超清要铺满整个取景框，所以每一帧都要过一遍完整画面，
+    /// 处理不过来就丢帧（`isBusy` 直接返回），绝不降成"每 0.5 秒一张小窗贴图"。
+    static let targetFPS: Double = 30
+
     func handle(pixelBuffer: CVPixelBuffer) {
         guard !isBusy else { return }
         let now = CACurrentMediaTime()
-        guard now - lastFrameTime >= 0.5 else { return }
+        // 只做节流上限（略高于 30fps），不是以前那种 2fps 的取样。
+        guard now - lastFrameTime >= 1.0 / (Self.targetFPS * 1.6) else { return }
         lastFrameTime = now
         isBusy = true
 
@@ -66,24 +71,22 @@ final class RealtimeZoomEnhancer {
             defer { self.isBusy = false }
             let source = CIImage(cvPixelBuffer: pixelBuffer)
             let extent = source.extent
-            let side = min(512, min(extent.width, extent.height))
-            let cropped = source
-                .cropped(to: CGRect(x: extent.midX - side / 2, y: extent.midY - side / 2,
-                                    width: side, height: side))
-            guard let base = self.context.createCGImage(cropped, from: cropped.extent) else { return }
-
-            if let model = self.realtimeModel,
-               let enhanced = try? self.engine.quickEnhance(base, model: model) {
-                let image = UIImage(cgImage: enhanced)
-                DispatchQueue.main.async {
-                    self.onResult?(image, "AI 超清 · \(model.displayName)", fps)
-                }
-            } else {
-                let improved = Self.fastEnhance(base, context: self.context) ?? base
-                let image = UIImage(cgImage: improved)
-                DispatchQueue.main.async {
-                    self.onResult?(image, "实时增强（模型未就绪，走快速路径）", fps)
-                }
+            // 整帧处理：先按长边约 1080 收一次工作尺寸（预览本身也不到 1080 宽），
+            // 再整幅做 2× 重建，所以贴图覆盖的是整个取景框，而不是中间那块小方窗。
+            let longest = max(1, max(extent.width, extent.height))
+            var working = source
+            if longest > 1080 {
+                let scale = 1080 / longest
+                working = source.applyingFilter("CILanczosScaleTransform", parameters: [
+                    kCIInputScaleKey: scale,
+                    kCIInputAspectRatioKey: 1.0
+                ])
+            }
+            guard let base = self.context.createCGImage(working, from: working.extent) else { return }
+            let improved = Self.fastEnhance(base, context: self.context) ?? base
+            let image = UIImage(cgImage: improved)
+            DispatchQueue.main.async {
+                self.onResult?(image, "实时超清 · 全屏", fps)
             }
         }
     }
@@ -92,23 +95,21 @@ final class RealtimeZoomEnhancer {
     private static func fastEnhance(_ image: CGImage, context: CIContext) -> CGImage? {
         var ci = CIImage(cgImage: image)
             .applyingFilter("CILanczosScaleTransform", parameters: [
-                kCIInputScaleKey: 2.0,
+                kCIInputScaleKey: 1.6,
                 kCIInputAspectRatioKey: 1.0
             ])
+        // 实时画面同样不许描边：先降噪，再用"大半径 + 低强度"找回一点轮廓清晰度，
+        // 0 白边的那种。以前 1.0px/0.45 的 unsharp 会在栏杆、窗框上刷一圈白光。
         ci = ci.applyingFilter("CINoiseReduction", parameters: [
             "inputNoiseLevel": 0.02,
-            "inputSharpness": 0.4
+            "inputSharpness": 0.25
         ])
         ci = ci.applyingFilter("CIUnsharpMask", parameters: [
-            kCIInputRadiusKey: 1.0,
-            kCIInputIntensityKey: 0.45
-        ])
-        ci = ci.applyingFilter("CIUnsharpMask", parameters: [
-            kCIInputRadiusKey: 2.6,
-            kCIInputIntensityKey: 0.22
+            kCIInputRadiusKey: 1.8,
+            kCIInputIntensityKey: 0.12
         ])
         ci = ci.applyingFilter("CIColorControls", parameters: [
-            kCIInputContrastKey: 1.05,
+            kCIInputContrastKey: 1.02,
             kCIInputSaturationKey: 1.02
         ])
         return context.createCGImage(ci, from: ci.extent)

@@ -900,6 +900,47 @@ final class UltraTeleHaloGuardTests: XCTestCase {
     }
 }
 
+/// v5.0：极致防抖默认关闭；收尾锐化的倍率标记必须穿过模型预设不丢。
+final class ExtremeStabilizationTests: XCTestCase {
+    func testExtremeStabilizationDefaultsOff() {
+        XCTAssertFalse(CaptureTuning().extremeStabilizationEnabled, "极致防抖默认关闭，不能偷偷改成三帧")
+    }
+
+    func testExtremeStabilizationSurviveRoundTrip() throws {
+        var tuning = CaptureTuning()
+        tuning.extremeStabilizationEnabled = true
+        let decoded = try JSONDecoder().decode(CaptureTuning.self,
+                                               from: JSONEncoder().encode(tuning))
+        XCTAssertTrue(decoded.extremeStabilizationEnabled)
+    }
+
+    func testLegacyArchiveWithoutExtremeStabilizationDecodesOff() throws {
+        let tuning = CaptureTuning()
+        var object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(tuning)) as? [String: Any] ?? [:]
+        object.removeValue(forKey: "extremeStabilizationEnabled")
+        let stripped = try JSONSerialization.data(withJSONObject: object)
+        let decoded = try JSONDecoder().decode(CaptureTuning.self, from: stripped)
+        XCTAssertFalse(decoded.extremeStabilizationEnabled)
+    }
+
+    func testEffortCarriesZoomThroughModelPreset() {
+        let tuning = CaptureTuning()
+        let effort = ProcessingEffort.make(tuning: tuning, displayZoom: 30)
+        XCTAssertEqual(effort.zoom, 30, accuracy: 0.001, "收尾阶段要靠这个倍率判断能不能做小半径锐化")
+        let adjusted = effort.adjusted(for: .fine)
+        XCTAssertEqual(adjusted.zoom, 30, accuracy: 0.001, "换模型预设不能把倍率标记丢掉")
+    }
+
+    func testSmoothBandGainIsNotFlooredByModelPreset() {
+        let effort = ProcessingEffort(overlap: 8, budgetScale: 0.9, sharpenGain: 0.15,
+                                      dualStageSharpen: false, highZoomPolish: true,
+                                      detailMix: 0, ultraTeleSmooth: true, zoom: 40)
+        let adjusted = effort.adjusted(for: .fine)
+        XCTAssertLessThan(adjusted.sharpenGain, 0.35,
+                          "平滑档被预设抬回 0.35 会把刚抹掉的颗粒重新描出来")
+    }
+}
+
 /// v3.3：非线性变焦 / 自适应镜头两个开关必须默认关闭，且旧存档读出来也是关闭。
 final class ZoomModeSwitchTests: XCTestCase {
     func testZoomSwitchesDefaultToLegacyBehaviour() {

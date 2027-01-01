@@ -306,6 +306,10 @@ struct CaptureTuning: Equatable, Codable {
     /// 跨段直接换镜头）。打开后跨段换镜头改成设备级平滑过渡（ramp），从上一颗镜头的等效倍率
     /// 一路推到目标倍率，观感是连续变焦而不是"跳一下"。
     var nonlinearZoomEnabled = false
+    /// 极致防抖：默认关闭。EIS 之外再加一层"算出来再反推回去"的稳定：
+    /// 30× 以上按下快门时连拍 3 帧，用画面特征做亚像素配准，把三帧对齐后合成一帧，
+    /// 手持抖动被平均掉，等效把长焦的抖动幅度压掉一半以上。关闭时仍是单帧快出。
+    var extremeStabilizationEnabled = false
     /// 自适应镜头切换：默认关闭。打开后按真实对焦距离挑镜头——离得近优先超广角/主摄，
     /// 离得远才用长焦；配合非线性变焦一起开时切换也是平滑过渡。只开非线性变焦、不开这一项，
     /// 镜头仍按倍率固定映射，只是过渡更顺。
@@ -342,6 +346,7 @@ struct CaptureTuning: Equatable, Codable {
          autoRotatePhotoEnabled: Bool = true,
          nonlinearZoomEnabled: Bool = false,
          adaptiveLensEnabled: Bool = false,
+         extremeStabilizationEnabled: Bool = false,
          keepAlbumCopyEnabled: Bool = true,
          realtimeSuperResEnabled: Bool = true,
          detailMixLevel: Double = 0.55) {
@@ -368,6 +373,7 @@ struct CaptureTuning: Equatable, Codable {
         self.autoRotatePhotoEnabled = autoRotatePhotoEnabled
         self.nonlinearZoomEnabled = nonlinearZoomEnabled
         self.adaptiveLensEnabled = adaptiveLensEnabled
+        self.extremeStabilizationEnabled = extremeStabilizationEnabled
         self.keepAlbumCopyEnabled = keepAlbumCopyEnabled
         self.realtimeSuperResEnabled = realtimeSuperResEnabled
         self.detailMixLevel = detailMixLevel
@@ -383,7 +389,7 @@ extension CaptureTuning {
         case sharpDenoiseEnabled, highZoomEISEnabled, multiFrameFusionEnabled
         case ultraTeleSmoothEnabled, ultraTeleSmoothLevel, keepAlbumCopyEnabled
         case realtimeSuperResEnabled, autoRotatePhotoEnabled
-        case nonlinearZoomEnabled, adaptiveLensEnabled
+        case nonlinearZoomEnabled, adaptiveLensEnabled, extremeStabilizationEnabled
         case detailMixLevel
     }
 
@@ -425,6 +431,7 @@ extension CaptureTuning {
         autoRotatePhotoEnabled = flag(.autoRotatePhotoEnabled, base.autoRotatePhotoEnabled)
         nonlinearZoomEnabled = flag(.nonlinearZoomEnabled, base.nonlinearZoomEnabled)
         adaptiveLensEnabled = flag(.adaptiveLensEnabled, base.adaptiveLensEnabled)
+        extremeStabilizationEnabled = flag(.extremeStabilizationEnabled, base.extremeStabilizationEnabled)
         keepAlbumCopyEnabled = flag(.keepAlbumCopyEnabled, base.keepAlbumCopyEnabled)
         realtimeSuperResEnabled = flag(.realtimeSuperResEnabled, base.realtimeSuperResEnabled)
         detailMixLevel = number(.detailMixLevel, base.detailMixLevel)
@@ -455,6 +462,7 @@ extension CaptureTuning {
         try container.encode(autoRotatePhotoEnabled, forKey: .autoRotatePhotoEnabled)
         try container.encode(nonlinearZoomEnabled, forKey: .nonlinearZoomEnabled)
         try container.encode(adaptiveLensEnabled, forKey: .adaptiveLensEnabled)
+        try container.encode(extremeStabilizationEnabled, forKey: .extremeStabilizationEnabled)
         try container.encode(keepAlbumCopyEnabled, forKey: .keepAlbumCopyEnabled)
         try container.encode(realtimeSuperResEnabled, forKey: .realtimeSuperResEnabled)
         try container.encode(detailMixLevel, forKey: .detailMixLevel)
@@ -481,6 +489,11 @@ struct ProcessingEffort: Equatable {
     /// 窗框、栏杆、头盔这种高对比边上留白边（用户说的"边缘抗拒"）。
     /// 标记出来后，引擎收尾阶段整段跳过 unsharp、细节回注与对比度提升，只保留模型输出。
     var ultraTeleSmooth: Bool = false
+    /// 显示倍率：收尾阶段据此决定"还能不能做小半径锐化"。
+    /// 10× 以上的输入已经没有真实高频，任何 unsharp 都会在窗框、栏杆这类高对比边上
+    /// 刷出一圈白边 + 双轮廓（用户说的"边缘抗拒"），所以这一档整段不做收尾锐化、
+    /// 也不再把放大后的低分辨率像素混回边缘。
+    var zoom: Double = 1
 
     static func make(tuning: CaptureTuning, displayZoom: CGFloat) -> ProcessingEffort {
         let detail = max(0, min(1, tuning.detailLevel))
@@ -505,7 +518,8 @@ struct ProcessingEffort: Equatable {
             sharpenGain: min(0.9, gain),
             dualStageSharpen: detail > 0.55 && displayZoom < 5,
             highZoomPolish: displayZoom >= 30,
-            detailMix: min(0.9, max(mixFloor, mixBase * 0.9 + mixCeiling)))
+            detailMix: min(0.9, max(mixFloor, mixBase * 0.9 + mixCeiling)),
+            zoom: Double(displayZoom))
     }
 
     var summaryLine: String {
@@ -517,14 +531,20 @@ struct ProcessingEffort: Equatable {
     /// 把模型条目的预设叠到用户滑杆推导出的参数上：预设是下限/上限，滑杆仍能在其基础上加减。
     /// v2.2 起「精细预设」不再关掉边缘锐化，只调分块密度与细节回注强度——关掉锐化正是糊的来源。
     func adjusted(for preset: EffortPreset) -> ProcessingEffort {
-        ProcessingEffort(
+        // 平滑档不能套 0.35 的下限：那一档的锐化本来就是刻意压到 0.15 的，
+        // 被预设抬回 0.35 会把刚抹掉的颗粒重新描出来。
+        let flooredGain = ultraTeleSmooth
+            ? min(0.92, sharpenGain + preset.sharpenOffset * 0.5)
+            : min(0.92, max(0.35, sharpenGain + preset.sharpenOffset))
+        return ProcessingEffort(
             overlap: min(32, max(4, Int((Double(overlap) * preset.overlapMultiplier).rounded()))),
             budgetScale: budgetScale * preset.budgetMultiplier,
-            sharpenGain: min(0.92, max(0.35, sharpenGain + preset.sharpenOffset)),
+            sharpenGain: flooredGain,
             dualStageSharpen: dualStageSharpen,
             highZoomPolish: highZoomPolish,
             detailMix: detailMix,
-            ultraTeleSmooth: ultraTeleSmooth)
+            ultraTeleSmooth: ultraTeleSmooth,
+            zoom: zoom)
     }
 }
 

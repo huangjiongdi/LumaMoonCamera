@@ -75,7 +75,11 @@ final class SuperResolutionEngine {
             }
             return plain
         }
-        if effort.sharpenGain > 0.02 || tuning.sharpening > 0.02 || tuning.edgeSharpenLevel > 0.02 {
+        // 10× 以上的成片永远不做收尾 unsharp：这一档的输入是设备数字变焦出来的糊图，
+        // 小半径 unsharp 只会把"糊边"描成一圈白边，轮廓内侧再留一道暗线，正是
+        // 用户看到的"边缘抗拒、不是正常边缘、双轮廓"。清晰度交给模型和输入端的掩膜锐化。
+        let highZoomBand = effort.zoom >= 10
+        if !highZoomBand, effort.sharpenGain > 0.02 || tuning.sharpening > 0.02 || tuning.edgeSharpenLevel > 0.02 {
             // 上限抬到 0.88，半径仍锁 0.6——只让轮廓变硬（有棱有角），不给白边留空间。
             // 输入已经过"双级降噪 + 边缘掩膜锐化"，这里再小半径收尾不会把噪点描出来。
             let fine = min(0.88, 0.12 + effort.sharpenGain * 0.42
@@ -92,13 +96,14 @@ final class SuperResolutionEngine {
                 ])
             }
         }
-        if let detail, effort.detailMix > 0.02,
+        if !highZoomBand, let detail, effort.detailMix > 0.02,
            let injected = injectRealDetail(base: ci, detail: detail, extent: extent, mix: effort.detailMix) {
             ci = injected
         }
         if effort.highZoomPolish {
+            // 高倍率只加一点点对比：1.055 会把边缘两侧的灰阶差拉大，等于给每道边描一圈。
             ci = ci.applyingFilter("CIColorControls", parameters: [
-                kCIInputContrastKey: 1.055,
+                kCIInputContrastKey: highZoomBand ? 1.015 : 1.04,
                 kCIInputSaturationKey: 1.02
             ])
         }
@@ -379,9 +384,12 @@ final class SuperResolutionEngine {
         ])
         // 再锐化出棱角，然后才送网络。降噪之后边缘已经干净，这时小半径强锐化得到的是硬轮廓；
         // 半径固定 0.55px，避免大半径 unsharp 把边缘糊成一圈白边。
+        // 10× 以上输入端也压低：模型会把输入端的白边当成真实轮廓继续放大，
+        // 于是成片上是"双轮廓 + 亮描边"。这一档只留很轻的边缘提亮。
+        let presharpenCap = effort.zoom >= 10 ? 0.24 : 0.75
         image = image.applyingFilter("CIUnsharpMask", parameters: [
             kCIInputRadiusKey: 0.55,
-            kCIInputIntensityKey: min(0.75, tuning.edgeSharpenLevel * 0.6 + tuning.sharpening * 0.15)
+            kCIInputIntensityKey: min(presharpenCap, tuning.edgeSharpenLevel * 0.6 + tuning.sharpening * 0.15)
         ])
         context.render(image.cropped(to: canvas), to: buffer, bounds: canvas, colorSpace: colorSpace)
         return buffer

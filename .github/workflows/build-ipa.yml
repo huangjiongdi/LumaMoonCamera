@@ -243,14 +243,14 @@ jobs:
         run: |
           set -euo pipefail
           FILES=(artifacts/LumaMoonCamera-iPhone16ProMax.ipa artifacts/SHA256SUMS.txt artifacts/model-report.json)
-          if gh release view v3.3 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload v3.3 "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          if gh release view v5.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload v5.0 "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create v3.3 "${FILES[@]}" \
+            gh release create v5.0 "${FILES[@]}" \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
-              --title 'Luma Moon Camera v3.3' \
-              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v3.3 adds three things on top of v3.2. One, an anti alias pass at 20x and above: a 0.55px blur rounds off the stair steps that super resolution invents along contours, then a 0.75px unsharp mask at 0.26 puts the edge back, so the frame no longer looks like the outline has been bitten away. Two, the zoom control above the shutter is now hold and slide: press and hold it, then move the finger left or right to change focal length, while the ring only displays the current value and takes no touches; a short tap opens the ring and the ring itself does the zooming. Three, two new switches in Settings, each independent. Non linear zoom off keeps the old behaviour exactly, 0.5 to 0.9 locks the ultra wide, 1 to 4.9 the main, 5 to 300 the tele; on, the lens change ramps across in about a fifth of a second instead of jumping. Adaptive lens switching on picks the lens from the real focus distance, so a close subject uses the ultra wide or main instead of a tele that cannot focus, and a distant one uses the tele; it can run together with non linear zoom, and with only non linear zoom on the lens mapping stays fixed and just transitions smoother. v3.2 content stays: no finishing sharpening in the 30x and up band so no white rim, tiles brightness matched with only the core drawn, saved orientation follows how the phone is held, saver keeps three backoff rounds plus full size fallback, multi frame fusion off by default.'
+              --title 'Luma Moon Camera v5.0' \
+              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v5.0 rebuilds the image quality stage around one rule: never draw an edge that the sensor did not produce. At 10x and above the finishing unsharp mask and the low resolution detail injection are both switched off, because together they were stamping a white rim plus a second inner contour along rails, window frames and helmets; the anti alias pass at 25x and above now rounds stair steps with a 1.3px unsharp at 0.09 instead of 0.75px at 0.26, and high zoom contrast drops from 1.055 to 1.015. Extreme stabilisation is new under the stabilisation section and defaults off: at 30x and above a shutter press captures three frames, registers them at sub pixel accuracy and fuses them, which cancels most of the hand shake, at the cost of one to two seconds. Realtime super resolution now covers the whole viewfinder instead of a small centre window, keeps exactly the same framing as with it off, aims at 30 frames per second and drops frames instead of shrinking the image, with its capsule pinned above the viewfinder. Hold and slide zoom, tap to open the ring, non linear zoom and adaptive lens switching from v3.3 are all kept.'
           fi
-          gh release view v3.3 --repo "$GITHUB_REPOSITORY" --json url,assets
+          gh release view v5.0 --repo "$GITHUB_REPOSITORY" --json url,assets
 

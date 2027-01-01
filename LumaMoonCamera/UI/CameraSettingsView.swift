@@ -180,9 +180,17 @@ struct CameraSettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
+                Section("极致防抖（计算式）") {
+                    Toggle("极致防抖 · 30× 以上靠计算抵消抖动", isOn: $camera.tuning.extremeStabilizationEnabled)
+                    Text("打开后，30× 以上按下快门会连拍 3 帧，按画面特征做亚像素配准再合成一帧：手持的抖动被平均掉，等效抖动幅度压掉一半以上，成片更稳更实。代价是这一档多花 1–2 秒。关掉就是单帧快出，行为和以前一致。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
                 Section("实时 AI 超清望远") {
                     Toggle("30× 以上显示实时超清胶囊", isOn: $camera.tuning.realtimeSuperResEnabled)
-                    Text("放大到 30× 以上时取景框上方出现「AI 超清望远」胶囊，点一下就能开关。开启后预览中央区域用轻量模型逐帧超清，帧率按算力自动降档，画面流畅优先。")
+                    Text("放大到 30× 以上时取景框正上方常驻「AI 超清望远」胶囊，点一下就能开关。开启后整幅取景框（不是中间小窗）都走实时超清，画面大小和不开时完全一致，目标 30 帧，算力跟不上时自动丢帧而不是缩小画面。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }

@@ -17,7 +17,9 @@ final class PreviewUIView: UIView {
         clipsToBounds = true
         enhanceLayer.opacity = 0
         enhanceLayer.masksToBounds = true
-        enhanceLayer.cornerRadius = 10
+        // 铺满整个取景框：不再居中缩成 66% 宽的小窗，也不再裁圆角。
+        enhanceLayer.contentsGravity = .resizeAspectFill
+        enhanceLayer.cornerRadius = 0
         layer.addSublayer(enhanceLayer)
     }
 
@@ -28,12 +30,7 @@ final class PreviewUIView: UIView {
         previewLayer.frame = bounds
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        let width = bounds.width * 0.66
-        let height = width * 4 / 3
-        enhanceLayer.frame = CGRect(x: (bounds.width - width) / 2,
-                                    y: (bounds.height - height) / 2,
-                                    width: width,
-                                    height: height)
+        enhanceLayer.frame = bounds
         CATransaction.commit()
     }
 

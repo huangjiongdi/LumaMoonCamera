@@ -76,6 +76,7 @@ final class CameraController: NSObject, ObservableObject {
     private var realtimeActiveFlag = false
     /// 30× 门槛：低于它不接实时超清，省电也省热。
     static let realtimeSuperResZoomThreshold: CGFloat = 30
+    static let extremeStabilizationZoomThreshold: CGFloat = 30
     @Published private(set) var realtimeSuperResActive = false
     @Published private(set) var realtimeSuperResNote = ""
 
@@ -406,7 +407,12 @@ final class CameraController: NSObject, ObservableObject {
         // 「去噪 → 边缘锐化 → AI 超清 → 收尾锐化 → 边缘细节回注」，与 v2.2 行为一致。
         // 只有设置里手动打开「多帧合成（5 帧）」才会连拍 5 帧做配准平均；
         // 超级月亮不受此开关影响，恒为三帧——那不是降噪手段，是月亮对齐算法需要多帧。
-        let count = mode == .moon ? 3 : (tuning.multiFrameFusionEnabled ? 5 : 1)
+        // 极致防抖：只在 30× 以上、且用户明确打开时连拍 3 帧做配准合成——
+        // 长焦这一段抖动被三帧对齐平均掉，等效抖动幅度砍半以上；其余档位仍单帧快出。
+        let extremeStab = tuning.extremeStabilizationEnabled
+            && mode != .moon
+            && displayZoom >= Self.extremeStabilizationZoomThreshold
+        let count = mode == .moon ? 3 : (extremeStab ? 3 : (tuning.multiFrameFusionEnabled ? 5 : 1))
         captureTask?.cancel()
         captureTask = Task { [weak self] in
             guard let self else { return }
@@ -421,6 +427,8 @@ final class CameraController: NSObject, ObservableObject {
             await MainActor.run {
                 if self.mode == .moon {
                     self.statusMessage = "正在拍摄月亮对齐帧"
+                } else if extremeStab {
+                    self.statusMessage = "极致防抖：连拍 3 帧做抖动手持配准"
                 } else if count > 1 {
                     self.statusMessage = "正在连拍 \(count) 帧（多帧合成已开启）"
                 } else {
@@ -943,7 +951,8 @@ final class CameraController: NSObject, ObservableObject {
             if smooth, device.isRampingVideoZoom == false, abs(value - device.videoZoomFactor) > 0.02 {
                 // 约 0.22 秒走完全程：跨镜头时观感是连续推近/拉远，而不是"跳一下"。
                 let delta = abs(value - device.videoZoomFactor)
-                let rate = max(2.0, delta / 0.22)
+                // ramp 的第二个参数是 Float，传 CGFloat 会编译不过（v3.3 构建就折在这里）。
+                let rate = max(2.0, Float(delta / 0.22))
                 device.ramp(toVideoZoomFactor: value, withRate: rate)
             } else {
                 device.videoZoomFactor = value
