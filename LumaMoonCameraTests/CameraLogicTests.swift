@@ -1052,3 +1052,32 @@ final class NonlinearZoomToggleTests: XCTestCase {
         XCTAssertEqual(ZoomLens.lens(forDisplay: 300), .tele)
     }
 }
+
+/// v9.0：自适应镜头开关注入，且"哪种开关需要虚拟多摄像"这条判断可测。
+final class AdaptiveLensTests: XCTestCase {
+    func testAdaptiveLensDefaultsOff() {
+        XCTAssertFalse(CaptureTuning().adaptiveLensEnabled, "自适应镜头默认关闭，不能偷偷改镜头来源")
+    }
+
+    func testAdaptiveLensSurvivesRoundTrip() throws {
+        var tuning = CaptureTuning()
+        tuning.adaptiveLensEnabled = true
+        let decoded = try JSONDecoder().decode(CaptureTuning.self, from: JSONEncoder().encode(tuning))
+        XCTAssertTrue(decoded.adaptiveLensEnabled)
+    }
+
+    func testLegacyArchiveWithoutAdaptiveLensDecodesOff() throws {
+        var object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(CaptureTuning())) as? [String: Any] ?? [:]
+        object.removeValue(forKey: "adaptiveLensEnabled")
+        let stripped = try JSONSerialization.data(withJSONObject: object)
+        XCTAssertFalse(try JSONDecoder().decode(CaptureTuning.self, from: stripped).adaptiveLensEnabled)
+    }
+
+    func testVirtualCameraIsRequiredByEitherToggle() {
+        XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: false, adaptive: false),
+                       "两个都关：只连物理镜头，按倍率分段锁定")
+        XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: false))
+        XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: false, adaptive: true))
+        XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: true))
+    }
+}

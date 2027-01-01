@@ -499,8 +499,9 @@ final class CameraController: NSObject, ObservableObject {
         // 重配置，拖动时经过就把整机拖死。这里改为三颗镜头池 + 按倍率锁定其中一颗。
         physicalDevices = Self.discoverLenses()
         let device: AVCaptureDevice?
-        if tuning.nonlinearZoomEnabled {
-            // 非线性变焦：整机改接虚拟多摄像，镜头交接全交给 AVFoundation。
+        if CameraZoomMapping.usesVirtualCamera(nonlinear: tuning.nonlinearZoomEnabled,
+                                              adaptive: tuning.adaptiveLensEnabled) {
+            // 非线性变焦 / 自适应镜头：整机改接虚拟多摄像，镜头交接全交给 AVFoundation。
             // 这颗设备自己就是"多摄"，所以 0.5×–上限 之间是连续光学+数字的混合推近，不跳。
             let virtual = Self.discoverVirtualCamera()
             virtualDevice = virtual
@@ -517,6 +518,16 @@ final class CameraController: NSObject, ObservableObject {
         guard let device else {
             DispatchQueue.main.async { self.statusMessage = "未找到可用后置相机" }
             return
+        }
+        // 自适应镜头：让系统按光线、对焦距离和视场在超广角 / 主摄 / 长焦之间自己切，
+        // 包括贴脸时自动落超广角做微距。非线性变焦只要求交接平滑，这一段不额外放开。
+        if let virtualDevice,
+           CameraZoomMapping.usesVirtualCamera(nonlinear: tuning.nonlinearZoomEnabled,
+                                              adaptive: tuning.adaptiveLensEnabled) {
+            virtualDevice.setPrimaryConstituentDeviceSwitchingBehavior(
+                .auto,
+                restrictedSwitchingBehaviorConditions: []
+            )
         }
         lockedLens = .wide
 
@@ -790,7 +801,9 @@ final class CameraController: NSObject, ObservableObject {
     private func setZoomInternal(_ requestedDisplayZoom: CGFloat, publishUI: Bool = true) {
         let requested = clampDisplayZoom(requestedDisplayZoom)
         lastRequestedDisplay = requested
-        if tuning.nonlinearZoomEnabled, let virtual = virtualDevice,
+        if CameraZoomMapping.usesVirtualCamera(nonlinear: tuning.nonlinearZoomEnabled,
+                                               adaptive: tuning.adaptiveLensEnabled),
+           let virtual = virtualDevice,
            videoDeviceInput?.device === virtual {
             applyVirtualZoom(requested: requested, publishUI: publishUI)
             return
@@ -860,7 +873,35 @@ final class CameraController: NSObject, ObservableObject {
         guard tuning.nonlinearZoomEnabled != enabled else { return }
         tuning.nonlinearZoomEnabled = enabled
         persistSettings()
-        statusMessage = enabled ? "正在接入虚拟多摄，重新加载相机…" : "正在切回分段镜头，重新加载相机…"
+        let stillVirtual = CameraZoomMapping.usesVirtualCamera(nonlinear: tuning.nonlinearZoomEnabled,
+                                                             adaptive: tuning.adaptiveLensEnabled)
+        reloadCameraInput(
+            startingMessage: stillVirtual ? "正在接入虚拟多摄，重新加载相机…" : "正在切回分段镜头，重新加载相机…",
+            doneMessage: enabled ? "非线性变焦已开启：镜头平滑交接"
+                                : (stillVirtual ? "非线性变焦已关闭：仍由自适应镜头接管"
+                                                : "已关闭非线性变焦：按倍率锁定单镜头")
+        )
+    }
+
+    /// 切换自适应镜头：同样重启会话；打开后由系统按光线/对焦距离挑镜头，
+    /// 关掉且非线性变焦也关着时回到分段锁定单镜头。
+    func setAdaptiveLens(_ enabled: Bool) {
+        guard tuning.adaptiveLensEnabled != enabled else { return }
+        tuning.adaptiveLensEnabled = enabled
+        persistSettings()
+        let stillVirtual = CameraZoomMapping.usesVirtualCamera(nonlinear: tuning.nonlinearZoomEnabled,
+                                                             adaptive: tuning.adaptiveLensEnabled)
+        reloadCameraInput(
+            startingMessage: stillVirtual ? "正在接入虚拟多摄，重新加载相机…" : "正在切回分段镜头，重新加载相机…",
+            doneMessage: enabled ? "自适应镜头已开启：由系统自动挑选镜头"
+                                : (stillVirtual ? "自适应镜头已关闭：仍保持平滑交接"
+                                                : "已关闭自适应镜头：按倍率锁定单镜头")
+        )
+    }
+
+    /// 解开旧输入 → 重新发现设备 → 重新配置 → 启动 → 恢复倍率。两个平滑开关共用这一条路径。
+    private func reloadCameraInput(startingMessage: String, doneMessage: String) {
+        statusMessage = startingMessage
         let restore = lastRequestedDisplay
         sessionQueue.async { [weak self] in
             guard let self else { return }
@@ -880,9 +921,7 @@ final class CameraController: NSObject, ObservableObject {
             let running = self.session.isRunning
             DispatchQueue.main.async {
                 self.isSessionRunning = running
-                self.statusMessage = enabled
-                    ? "非线性变焦已开启：镜头平滑交接"
-                    : "已关闭非线性变焦：按倍率锁定单镜头"
+                self.statusMessage = doneMessage
             }
         }
     }

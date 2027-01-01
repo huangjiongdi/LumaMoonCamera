@@ -128,6 +128,14 @@ struct CameraSettingsView: View {
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    Toggle("自适应镜头 · 开＝系统自动挑镜头", isOn: Binding(
+                        get: { camera.tuning.adaptiveLensEnabled },
+                        set: { camera.setAdaptiveLens($0) }
+                    ))
+                    Text("关闭（默认）：镜头只由倍率决定，不看距离和光线。打开：同样重启并接入虚拟多摄像，但镜头交给系统自己挑——离得近落超广角（贴脸也能合焦），暗光落主摄，远处落长焦，你只管拧倍率。可以和非线性变焦同时开：两个都开等于又平滑又自动；只开自适应、不开非线性，仍是虚拟多摄但倍率曲线按分段走；两个都关就回到分段锁单镜头。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 Section("拍摄方向") {

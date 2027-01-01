@@ -307,6 +307,10 @@ struct CaptureTuning: Equatable, Codable {
     /// 由 AVFoundation 自己在传感器之间交接，倍率 0.5→300 是连续推近，不跳。
     /// 每次切换这个开关都会重启会话、重新加载相机设备。
     var nonlinearZoomEnabled = false
+    /// 自适应镜头：默认关闭。打开后同样整机改接虚拟多摄像，但镜头由系统按光线、
+    /// 对焦距离和视场自己挑（近处自动落超广角、暗光落主摄、远处落长焦），
+    /// 用户只管拧倍率。能和上面的非线性变焦同时开，两个都关就是分段锁单镜头。
+    var adaptiveLensEnabled = false
     /// 极致防抖：默认关闭。EIS 之外再加一层"算出来再反推回去"的稳定：
     /// 30× 以上按下快门时连拍 3 帧，用画面特征做亚像素配准，把三帧对齐后合成一帧，
     /// 手持抖动被平均掉，等效把长焦的抖动幅度压掉一半以上。关闭时仍是单帧快出。
@@ -342,6 +346,7 @@ struct CaptureTuning: Equatable, Codable {
          ultraTeleSmoothLevel: Double = 0.85,
          autoRotatePhotoEnabled: Bool = true,
          nonlinearZoomEnabled: Bool = false,
+         adaptiveLensEnabled: Bool = false,
          extremeStabilizationEnabled: Bool = false,
          keepAlbumCopyEnabled: Bool = true,
          realtimeSuperResEnabled: Bool = true,
@@ -368,6 +373,7 @@ struct CaptureTuning: Equatable, Codable {
         self.ultraTeleSmoothLevel = ultraTeleSmoothLevel
         self.autoRotatePhotoEnabled = autoRotatePhotoEnabled
         self.nonlinearZoomEnabled = nonlinearZoomEnabled
+        self.adaptiveLensEnabled = adaptiveLensEnabled
         self.extremeStabilizationEnabled = extremeStabilizationEnabled
         self.keepAlbumCopyEnabled = keepAlbumCopyEnabled
         self.realtimeSuperResEnabled = realtimeSuperResEnabled
@@ -384,7 +390,7 @@ extension CaptureTuning {
         case sharpDenoiseEnabled, highZoomEISEnabled, multiFrameFusionEnabled
         case ultraTeleSmoothEnabled, ultraTeleSmoothLevel, keepAlbumCopyEnabled
         case realtimeSuperResEnabled, autoRotatePhotoEnabled
-        case nonlinearZoomEnabled, extremeStabilizationEnabled
+        case nonlinearZoomEnabled, adaptiveLensEnabled, extremeStabilizationEnabled
         case detailMixLevel
     }
 
@@ -426,6 +432,7 @@ extension CaptureTuning {
         autoRotatePhotoEnabled = flag(.autoRotatePhotoEnabled, base.autoRotatePhotoEnabled)
         extremeStabilizationEnabled = flag(.extremeStabilizationEnabled, base.extremeStabilizationEnabled)
         nonlinearZoomEnabled = flag(.nonlinearZoomEnabled, base.nonlinearZoomEnabled)
+        adaptiveLensEnabled = flag(.adaptiveLensEnabled, base.adaptiveLensEnabled)
         keepAlbumCopyEnabled = flag(.keepAlbumCopyEnabled, base.keepAlbumCopyEnabled)
         realtimeSuperResEnabled = flag(.realtimeSuperResEnabled, base.realtimeSuperResEnabled)
         detailMixLevel = number(.detailMixLevel, base.detailMixLevel)
@@ -456,6 +463,7 @@ extension CaptureTuning {
         try container.encode(autoRotatePhotoEnabled, forKey: .autoRotatePhotoEnabled)
         try container.encode(extremeStabilizationEnabled, forKey: .extremeStabilizationEnabled)
         try container.encode(nonlinearZoomEnabled, forKey: .nonlinearZoomEnabled)
+        try container.encode(adaptiveLensEnabled, forKey: .adaptiveLensEnabled)
         try container.encode(keepAlbumCopyEnabled, forKey: .keepAlbumCopyEnabled)
         try container.encode(realtimeSuperResEnabled, forKey: .realtimeSuperResEnabled)
         try container.encode(detailMixLevel, forKey: .detailMixLevel)
@@ -587,6 +595,12 @@ struct CameraZoomPlan: Equatable {
 }
 
 enum CameraZoomMapping {
+    /// 镜头方案：任一平滑开关打开就需要虚拟多摄像（整机重挂设备），
+    /// 两个都关就只连物理镜头、按倍率分段锁定。
+    static func usesVirtualCamera(nonlinear: Bool, adaptive: Bool) -> Bool {
+        nonlinear || adaptive
+    }
+
     static let maximumDisplayZoom: CGFloat = 300
 
     static let telephotoDisplayZoom: CGFloat = 5
