@@ -244,6 +244,12 @@ enum MoonPhaseDetector {
         // x = cosθ·√(1-dy²)，所以逐行找"亮→暗"的最大梯度点，
         // 再用最小二乘拟出 cosθ，比数像素准得多，残差还能直接当置信度。
         var samples: [(s: Double, x: Double)] = []
+        // 亮在右还是亮在左，用界线两侧的亮度**方向**投票决定：
+        // 从暗到亮（正梯度）说明右边亮 = 盈；从亮到暗（负梯度）说明左边亮 = 亏。
+        // 上版只找负梯度，遇到盈月（右边亮）就一路找到圆盘右边缘的暗降上，
+        // 把界线读成 x=+r，cosθ=1，亮面比例直接读成 0——方向搞反，整个相位都错。
+        var litRightVotes = 0
+        var litLeftVotes = 0
         let gradientFloor = max(6, (high - low) * 0.10)
         for y in 1..<(size - 1) {
             let dy = (Double(y) + 0.5 - Double(center.y)) / Double(radius)
@@ -251,17 +257,20 @@ enum MoonPhaseDetector {
             let half = Double(radius) * (1 - dy * dy).squareRoot()
             let xStart = Int((Double(center.x) - half).rounded())
             let xEnd = Int((Double(center.x) + half).rounded())
-            guard xEnd - xStart > 4 else { continue }
+            // 内缩 3px：圆盘自身的边缘（亮盘 → 黑底）也是一个巨大梯度，
+            // 不排除就会把"盘边"当成"明暗界线"。
+            guard xEnd - xStart > 8 else { continue }
             var bestGradient = 0.0
             var bestX = -1
-            for x in (xStart + 1)..<xEnd {
+            for x in (xStart + 3)..<(xEnd - 2) {
                 let gradient = Double(values[y * size + x]) - Double(values[y * size + x - 1])
-                if gradient < bestGradient {
+                if abs(gradient) > abs(bestGradient) {
                     bestGradient = gradient
                     bestX = x
                 }
             }
-            guard bestX > 0, -bestGradient >= gradientFloor else { continue }
+            guard bestX > 0, abs(bestGradient) >= gradientFloor else { continue }
+            if bestGradient > 0 { litRightVotes += 1 } else { litLeftVotes += 1 }
             samples.append((s: (1 - dy * dy).squareRoot(),
                             x: (Double(bestX) + 0.5 - Double(center.x)) / Double(radius)))
         }
@@ -283,13 +292,18 @@ enum MoonPhaseDetector {
                 ? samples.reduce(0.0) { $0 + $1.x * $1.s } / denominator
                 : 0
             let clamped = max(-0.999, min(0.999, cosine))
-            let fittedFraction = max(0, min(1, (1 - clamped) / 2))
+            // 界线位置 x_edge = ±cosθ·√(1-dy²)：盈月取 +cosθ，亏月取 -cosθ。
+            // 所以拟合出的 A 在有符号意义上就是 ±cosθ，比例要按方向取：
+            // 盈 → (1 - A)/2，亏 → (1 + A)/2。只按 (1-A)/2 算，亏月会把 0.24 读成 0.76。
+            let waxingByVote = litRightVotes >= litLeftVotes
+            let fittedFraction = waxingByVote
+                ? max(0, min(1, (1 - clamped) / 2))
+                : max(0, min(1, (1 + clamped) / 2))
             let residual = (samples.reduce(0.0) { partial, sample in
                 let diff = sample.x - clamped * sample.s
                 return partial + diff * diff
             } / Double(samples.count)).squareRoot()
-            // 界线在左（cosθ<0）说明亮面在右 = 盈。
-            waxing = clamped <= 0
+            waxing = waxingByVote
             // 两套证据一致才给高置信：不一致时折中并降权，绝不硬猜。
             let agreement = abs(fittedFraction - countedFraction)
             let fitQuality = max(0, 1 - residual * 2.4)
