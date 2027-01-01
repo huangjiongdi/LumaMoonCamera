@@ -34,8 +34,10 @@ final class CameraLogicTests: XCTestCase {
         XCTAssertEqual(OutputResolution.superPixel.map(\.rawValue), [200, 400])
         XCTAssertEqual(OutputResolution.mp200.pixelCount, 200_000_000)
         XCTAssertEqual(OutputResolution.mp400.pixelCount, 400_000_000)
-        XCTAssertEqual(CaptureMode.moon.resolutions.map(\.rawValue), [12, 24])
-        XCTAssertEqual(CaptureMode.moon.clampResolution(.mp400), .mp24)
+        // v11.3 起超级月亮新增 48MP：月盘是内置母版绘制，48MP 画布能把环形山壁托住。
+        XCTAssertEqual(CaptureMode.moon.resolutions.map(\.rawValue), [12, 24, 48])
+        XCTAssertEqual(CaptureMode.moon.clampResolution(.mp400), .mp48)
+        XCTAssertEqual(CaptureMode.moon.clampResolution(.mp48), .mp48)
     }
 
     func testModeOrderSupportsHorizontalSwipe() {
