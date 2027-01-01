@@ -572,15 +572,18 @@ actor PhotoProcessor {
         let extent = CGRect(x: 0, y: 0, width: image.width, height: image.height)
         let source = CIImage(cgImage: image)
         // 锐化版：亮度通道先立边（不放大彩噪），再小半径 unsharp 把轮廓压实，最后一点点对比。
+        // v5.0：这一步原来 intensity 能到 1.0、半径能到 1.4px、再叠 2.4 的 SharpenLuminance，
+        // 高对比边上必然刷出一圈白边 + 内侧暗线（用户说的"边缘抗拒、不是正常边缘"）。
+        // 现在封在"小半径、低强度、不放大彩噪"的范围内：棱角靠掩膜压实，不靠过冲。
         var sharpened = source.applyingFilter("CISharpenLuminance", parameters: [
-            kCIInputSharpnessKey: min(2.4, 0.3 + a * 2.1)
+            kCIInputSharpnessKey: min(0.95, 0.2 + a * 0.85)
         ])
         sharpened = sharpened.applyingFilter("CIUnsharpMask", parameters: [
-            kCIInputRadiusKey: 0.8 + a * 0.6,
-            kCIInputIntensityKey: min(1.0, 0.25 + a * 0.75)
+            kCIInputRadiusKey: 0.8,
+            kCIInputIntensityKey: min(0.46, 0.16 + a * 0.3)
         ])
         sharpened = sharpened.applyingFilter("CIColorControls", parameters: [
-            kCIInputContrastKey: 1 + 0.09 * a
+            kCIInputContrastKey: 1 + 0.035 * a
         ])
         // 掩膜：CIEdges 的梯度经过提对比 + 取最大通道当灰度，越靠近边缘越亮。
         let mask = source.applyingFilter("CIEdges", parameters: ["inputIntensity": 1.5 + a * 5.5])
