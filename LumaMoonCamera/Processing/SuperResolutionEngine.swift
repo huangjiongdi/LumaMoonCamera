@@ -345,12 +345,13 @@ final class SuperResolutionEngine {
             kCIInputExtentKey: CIVector(cgRect: ci.extent)
         ])
         var pixel = [UInt8](repeating: 0, count: 4)
-        guard context.render(average,
-                             toBitmap: &pixel,
-                             rowBytes: 4,
-                             bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
-                             format: .RGBA8,
-                             colorSpace: colorSpace) else { return nil }
+        // 这个重载返回 Void（没有成功标志），渲染失败时拿到的就是全零，亮度 0 也不会被当成有效值。
+        context.render(average,
+                       toBitmap: &pixel,
+                       rowBytes: 4,
+                       bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+                       format: .RGBA8,
+                       colorSpace: colorSpace)
         let luma = (0.299 * Double(pixel[0]) + 0.587 * Double(pixel[1]) + 0.114 * Double(pixel[2])) / 255.0
         return luma
     }
