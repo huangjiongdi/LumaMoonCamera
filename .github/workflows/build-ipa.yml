@@ -243,14 +243,14 @@ jobs:
         run: |
           set -euo pipefail
           FILES=(artifacts/LumaMoonCamera-iPhone16ProMax.ipa artifacts/SHA256SUMS.txt artifacts/model-report.json)
-          if gh release view v3.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload v3.0 "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          if gh release view v3.1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload v3.1 "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create v3.0 "${FILES[@]}" \
+            gh release create v3.1 "${FILES[@]}" \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
-              --title 'Luma Moon Camera v3.0' \
-              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v3.0 makes the saved frame follow the way the phone is held: hold it sideways and the file is a landscape photo, hold it upright and the file is a portrait photo, hold it upside down and the frame still comes out right side up. The capture angle is read at the shutter press through the system RotationCoordinator built with the real preview layer, written into the photo output connection, and also carried into the processor, which checks the aspect once more and turns the frame ninety degrees if a device connection refused the angle. Every photo now records captureAngle and frame in its EXIF comment so the behaviour can be verified. v2.9 tile seam work stays: each tile is brightness matched to the same patch of the source and neighbouring tiles are cross faded across the overlap before the crisp core is drawn, so no torn bands. The ultra tele smoothing keeps its gentler 1.9 pixel softening and wider feathered contour mask. Photo saving keeps the rewritten saver with its three backoff rounds and full size fallback. Multi-frame fusion stays off by default and super moon keeps its three frames.'
+              --title 'Luma Moon Camera v3.1' \
+              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v3.1 removes the painterly mush and the doubled contours at 30x and above. Tiles are no longer redrawn half transparent over their neighbours, only the crisp core is drawn and each tile is still brightness matched to the same patch of the source, so one contour stays one contour. Real detail injection for that band drops to 0.12 of the normal value, the pre super resolution edge sharpen to 0.3, and the post super resolution fine sharpen gain to 0.42, which is what produced the oil paint halo and the ghost edges. The softening before super resolution is pulled back to about 1.2 pixels and the flat area blend now only runs at 60x and above with a 2.4 pixel radius, so 30x to 60x keeps its texture. Saved frame orientation from 3.0 stays: landscape holds give landscape files, portrait holds give portrait files. Photo saving keeps the rewritten saver with its three backoff rounds and full size fallback. Multi-frame fusion stays off by default and super moon keeps its three frames.'
           fi
-          gh release view v3.0 --repo "$GITHUB_REPOSITORY" --json url,assets
+          gh release view v3.1 --repo "$GITHUB_REPOSITORY" --json url,assets
 

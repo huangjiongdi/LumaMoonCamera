@@ -277,31 +277,6 @@ final class SuperResolutionEngine {
                     let coreReference = source.cropping(to: core) ?? tile
                     let useful = matchLuminance(rawUseful, to: coreReference) ?? rawUseful
 
-                    // 重叠带交叉淡化：先按 50% 透明度把整块（含 overlap）画一遍，再用不透明重画
-                    // 核心区。重叠带因此是两块各一半的混合、宽度等于 overlap，接缝被摊开成一段
-                    // 渐变而不是一条硬线；核心区仍是一次推理结果，细节不被二次模糊。
-                    let tileOutputRect = CGRect(
-                        x: 0,
-                        y: 0,
-                        width: CGFloat(tile.width) * modelScaleX,
-                        height: CGFloat(tile.height) * modelScaleY
-                    ).integral
-                    if let tileOutput = output.cropping(to: tileOutputRect),
-                       tileOutput.width > 0, tileOutput.height > 0 {
-                        let bandLeft = (tileRect.minX * scaleX).rounded()
-                        let bandRight = (tileRect.maxX * scaleX).rounded()
-                        let bandTop = (tileRect.minY * scaleY).rounded()
-                        let bandBottom = (tileRect.maxY * scaleY).rounded()
-                        canvas.setAlpha(0.5)
-                        canvas.draw(tileOutput, in: CGRect(
-                            x: bandLeft,
-                            y: CGFloat(target.height) - bandBottom,
-                            width: bandRight - bandLeft,
-                            height: bandBottom - bandTop
-                        ))
-                        canvas.setAlpha(1)
-                    }
-
                     // Computing both edges independently makes neighboring destinations meet exactly.
                     let left = (core.minX * scaleX).rounded()
                     let right = (core.maxX * scaleX).rounded()
