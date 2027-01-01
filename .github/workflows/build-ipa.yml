@@ -243,14 +243,23 @@ jobs:
         run: |
           set -euo pipefail
           FILES=(artifacts/LumaMoonCamera-iPhone16ProMax.ipa artifacts/SHA256SUMS.txt artifacts/model-report.json)
-          if gh release view v6.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload v6.0 "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --clobber
-          else
-            gh release create v6.0 "${FILES[@]}" \
+          # 先建空的 release，再逐个 --clobber 上传：以前把三个文件和 create 放一起，
+          # 大文件上传中途重试会撞 "ReleaseAsset.name already exists"（422）直接判负。
+          if ! gh release view v6.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create v6.0 \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
               --title 'Luma Moon Camera v6.0' \
               --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v6.0 removes the non linear zoom and the adaptive lens switching completely: the two settings rows, the tuning fields and their persistence keys are gone, and lens selection is back to the fixed bands, 0.5 to 0.9 uses the ultra wide, 1 to 4.9 uses the main camera, 5 and above uses the telephoto, with a band change swapping the input directly. Everything from v5.0 stays: at 10x and above the finishing unsharp mask and the low resolution detail injection are off so no white rims or double contours, the masked edge sharpen is capped at 0.46 intensity and 0.8 pixel radius, the anti alias pass rounds stair steps with a 1.3 pixel unsharp at 0.09, and high zoom contrast is 1.015. Extreme stabilisation at 30x and above captures three registered frames and is off by default. Realtime super resolution covers the whole viewfinder with the same framing as with it off, aims at 30 frames per second and drops frames instead of shrinking the picture. Saved frame orientation still follows the way the phone is held. Hold and slide on the zoom capsule with the ring shown read only, or tap it to open the ring, both stay.'
           fi
+          for file in "${FILES[@]}"; do
+            for attempt in 1 2 3 4; do
+              if gh release upload v6.0 "$file" --repo "$GITHUB_REPOSITORY" --clobber; then
+                break
+              fi
+              echo "upload retry $attempt for $file"
+              sleep 10
+            done
+          done
           gh release view v6.0 --repo "$GITHUB_REPOSITORY" --json url,assets
 
