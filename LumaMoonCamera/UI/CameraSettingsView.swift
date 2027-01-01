@@ -106,6 +106,14 @@ struct CameraSettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
+                Section("超长焦平滑（30× 以上）") {
+                    Toggle("30× 以上强降噪平滑", isOn: $camera.tuning.ultraTeleSmoothEnabled)
+                    Text("30× 再往上，这颗镜头能给出的真实像素已经很少，数字变焦会把噪点放大成一粒粒芝麻，再被 4 倍超分一描边就是满屏颗粒，看起来像没超分。打开这一项，30× 以上改成先把颗粒整体抹平（中值滤波 + 两轮降噪 + 不超过 1.3 像素的轻柔化），再交 AI 超清，同时压低这一档的锐化和真实细节回注——目标是跟 30× 一样干净、画面平滑。关掉就回到原来那套高倍率重锐化口径，颗粒会回来。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
                 Section("App 内相册") {
                     Toggle("App 内相册保留成片", isOn: $camera.tuning.keepAlbumCopyEnabled)
                     Text(backupSummary)
