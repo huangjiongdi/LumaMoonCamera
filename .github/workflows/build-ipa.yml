@@ -245,21 +245,21 @@ jobs:
           FILES=(artifacts/LumaMoonCamera-iPhone16ProMax.ipa artifacts/SHA256SUMS.txt artifacts/model-report.json)
           # 先建空的 release，再逐个 --clobber 上传：以前把三个文件和 create 放一起，
           # 大文件上传中途重试会撞 "ReleaseAsset.name already exists"（422）直接判负。
-          if ! gh release view v10.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create v10.0 \
+          if ! gh release view v10.1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create v10.1 \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
-              --title 'Luma Moon Camera v10.0' \
-              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v10.0 bundles the adaptive lens work and the motion cancelling stabilisation. Two independent switches in settings: non linear zoom makes lens handovers smooth by driving the virtual multi camera, and adaptive lens picks the lens by focus distance, 0.5 to 300 all ultra wide when the subject is very close, 0.5 to 0.9 ultra wide plus 1 to 300 wide at normal distance, and 0.5 to 0.9 telephoto plus 1 to 4.9 wide plus 5 to 300 telephoto at long distance. Both can be used alone or together; with non linear zoom on the handover is seamless, without it the input changes directly. Toggling either switch reloads the capture session and rebinds the hardware, no app restart needed. Realtime super resolution now starts at 10x instead of 30x, fills the whole viewfinder, and offers ten selectable models in settings, all real converted weights with a quick preset. Extreme stabilisation is now sensor based: above 20x the gyroscope and accelerometer drive an inverse rotation that cancels small hand shake, the preview is stabilised before it is shown and the photo is aligned against the same motion, accepting up to about two seconds of latency for the steadier frame. Holding the zoom capsule no longer shows the wheel, it just slides the zoom left and right. The gallery gains three automatic AI modes, night enhancement which lifts shadows, adds local detail and then denoises, glare removal and ghost removal, bringing the gallery to six modes in total.'
+              --title 'Luma Moon Camera v10.1' \
+              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v10.1 is a fix release on top of v10.0. Two bugs are fixed. First, above 150x the viewfinder collapsed to a small block stuck in the top left corner: when the preview layer carried a non identity transform the old layout code wrote frame instead of bounds and position, so UIKit divided the bounds by the zoom scale and shrank the picture to about one over 1.6 of the frame. The preview layer is now a plain sublayer positioned by bounds and position, so the picture always fills the frame at any zoom up to 300x. Second, tapping the realtime super resolution capsule froze the whole app: v10.0 pushed every frame through the neural model in 128 pixel tiles, dozens of inferences per frame, which saturated the GPU and blocked the video pipeline. The preview is rolled back to the fast Core Image channel from v8.0, one pass per frame of Lanczos upscale, noise reduction and a wide low intensity unsharp mask, so it stays responsive; real models run on the captured photo and in the gallery only. The motion cancellation translation is also limited to six percent of the frame and no longer multiplied by the zoom scale, so extreme stabilisation cannot drag the picture out of the viewfinder. Everything else from v10.0 stays: the two independent lens switches, the realtime capsule from 10x, the six gallery modes and the hold to slide zoom interaction.'
           fi
           for file in "${FILES[@]}"; do
             for attempt in 1 2 3 4; do
-              if gh release upload v10.0 "$file" --repo "$GITHUB_REPOSITORY" --clobber; then
+              if gh release upload v10.1 "$file" --repo "$GITHUB_REPOSITORY" --clobber; then
                 break
               fi
               echo "upload retry $attempt for $file"
               sleep 10
             done
           done
-          gh release view v10.0 --repo "$GITHUB_REPOSITORY" --json url,assets
+          gh release view v10.1 --repo "$GITHUB_REPOSITORY" --json url,assets
 

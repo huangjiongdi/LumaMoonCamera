@@ -1125,3 +1125,37 @@ final class ZoomRoutingTests: XCTestCase {
         XCTAssertEqual(noTele, .wide, "没有长焦就不要假装有")
     }
 }
+
+/// v10.1：预览层几何与变换。
+/// 300× 时 `applyVirtualZoom` 会把视觉放大给到 extraCrop（曾经是 1.6×），
+/// 再叠加带 translate 的变换，画面就被推成"只剩左上三分之一"。
+final class PreviewTransformTests: XCTestCase {
+    private let size = CGSize(width: 400, height: 500)
+
+    func testIdentityWhenNoZoom() {
+        let t = PreviewTransform.make(scale: 1, motion: .zero, roll: 0, size: size)
+        XCTAssertEqual(t.a, 1, accuracy: 0.0001)
+        XCTAssertEqual(t.d, 1, accuracy: 0.0001)
+        XCTAssertEqual(t.tx, 0, accuracy: 0.0001)
+        XCTAssertEqual(t.ty, 0, accuracy: 0.0001)
+    }
+
+    func testScaleIsClampedToTwo() {
+        let t = PreviewTransform.make(scale: 12, motion: .zero, roll: 0, size: size)
+        XCTAssertEqual(t.a, 2, accuracy: 0.0001, "预览视觉放大最多 2×")
+        XCTAssertEqual(t.d, 2, accuracy: 0.0001)
+    }
+
+    func testMotionNeverExceedsLimit() {
+        let t = PreviewTransform.make(scale: 1.6, motion: CGPoint(x: 0.5, y: -0.9), roll: 0, size: size)
+        // 位移按屏幕像素、且被 6% 封顶，不会再被 scale 放大推出取景框。
+        XCTAssertEqual(t.tx, PreviewTransform.motionLimit * size.width, accuracy: 0.01)
+        XCTAssertEqual(t.ty, -PreviewTransform.motionLimit * size.height, accuracy: 0.01)
+    }
+
+    func testRollIsClamped() {
+        let t = PreviewTransform.make(scale: 1, motion: .zero, roll: 0.4, size: size)
+        let recovered = atan2(t.b, t.a)
+        XCTAssertEqual(recovered, PreviewTransform.rollLimit, accuracy: 0.001)
+    }
+}

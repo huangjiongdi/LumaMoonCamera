@@ -200,12 +200,12 @@ struct CameraSettingsView: View {
 
                 Section("实时 AI 超清望远") {
                     Toggle("10× 以上显示实时超清胶囊", isOn: $camera.tuning.realtimeSuperResEnabled)
-                    Text("放大到 10× 以上就出现取景框正上方的「AI 超清望远」胶囊，点一下开关。开启后整幅取景框（不是中间小窗）逐块过一遍所选模型，画面大小和不开时完全一致；算力跟不上会自动丢帧，角标会实时显示帧率。")
+                    Text("放大到 10× 以上就出现取景框正上方的「AI 超清望远」胶囊。v10.1 起预览回到快速通道：整帧 Lanczos 放大 + 降噪 + 轻锐化，一帧只算一次，不跑神经网络，所以点开不会卡。真实模型只在成片与相册里跑。")
                     NavigationLink {
                         RealtimeModelList(selection: $camera.tuning.realtimeSuperResModelID)
                     } label: {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("实时超清模型")
+                            Text("实时超清快速权重档位")
                             Text(SuperResolutionModelDefinition.realtimeModel(id: camera.tuning.realtimeSuperResModelID)?.displayName ?? "默认")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
@@ -213,6 +213,7 @@ struct CameraSettingsView: View {
                     }
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                    Text("这一档只记录偏好：预览不跑模型，避免掉帧卡死；成片超清按上面的主模型与强度设置执行。")
                 }
 
                 if camera.mode == .moon {

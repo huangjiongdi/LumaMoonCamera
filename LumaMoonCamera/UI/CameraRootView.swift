@@ -343,8 +343,8 @@ struct CameraRootView: View {
         var text = camera.activeLensDescription
         if camera.extraDigitalCrop > 1.001 {
             text += " · 裁切 \(String(format: "%.1f", camera.extraDigitalCrop))×"
-            if camera.extraDigitalCrop > 12.5 {
-                text += "（预览限 12×，余下交给超分）"
+            if camera.extraDigitalCrop > 2.05 {
+                text += "（预览视觉最多放大 2×，余下交给超分）"
             }
         }
         return text

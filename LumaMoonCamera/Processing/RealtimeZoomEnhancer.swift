@@ -3,20 +3,15 @@ import AVFoundation
 import CoreImage
 import UIKit
 
-/// 30× 以上的实时超清望远。
+/// 10× 以上的实时超清望远。
 ///
-/// 取景框来自视频流：每约 0.5 秒取一帧，中心裁一块四面 384px 的方形，先试一次真实 Core ML
-/// 推理（轻量权重、单块 3×3），成功就贴回取景框中央；模型不接受这个输入尺寸或推理失败时，
-/// 退回 Core Image 的 Lanczos + 双级锐化 + 局部对比，并在角标上如实写明走的是哪条路径。
-/// 所以这个胶囊不是一个滤镜名字：推理成功时画面是真的过了一遍模型。
+/// 取景框来自视频流：每帧整幅取一次，长边收到约 1080，做一次 Lanczos 放大 + 降噪 +
+/// 大半径低强度 unsharp，再整帧铺满取景框。v10.1 起预览**不再跑神经网络**——
+/// v10.0 的逐块模型推理每帧要算几十次，GPU 打满、视频管线堵死，点开胶囊就卡死整台机器。
+/// 真实模型只在成片与相册路径上跑，角标也不假装模型在跑。
 final class RealtimeZoomEnhancer {
     private let context = CIContext(options: [.cacheIntermediates: false])
     private let queue = DispatchQueue(label: "camera.realtime-enhancer", qos: .userInitiated)
-    private let engine = SuperResolutionEngine()
-
-    /// 实时路径优先用最轻的权重：全卷积、单块预测开销最小。
-    private static let preferredModels = ["SwiftSRGAN_x2", "SwinIR_Lightweight_x2", "RFDN_AIM"]
-
     private var lastFrameTime: CFTimeInterval = 0
     private var isBusy = false
     private var frameCount = 0
@@ -25,12 +20,9 @@ final class RealtimeZoomEnhancer {
     /// 回调在主线程：OnImage 为最终贴图，note 是给角标的说明。
     var onResult: ((UIImage?, String, Double) -> Void)?
 
-    /// 用户在设置里挑的实时超清模型（10 款快速权重之一）。空串表示默认最轻的那只。
+    /// 设置里挑的快速权重档位。v10.1 起只做记录：预览固定走 Core Image 快速通道，
+    /// 每帧跑模型会把 GPU 打满、视频管线堵死（v10.0 点开胶囊即卡死的根因）。
     var selectedModelID: String = ""
-
-    var realtimeModel: SuperResolutionModelDefinition? {
-        SuperResolutionModelDefinition.realtimeModel(id: selectedModelID)
-    }
 
     func reset() {
         queue.async { [weak self] in
@@ -81,21 +73,14 @@ final class RealtimeZoomEnhancer {
                 ])
             }
             guard let base = self.context.createCGImage(working, from: working.extent) else { return }
-            // 首选：把整帧切成 128px 块逐块过一遍真实模型（选中的 10 款之一），
-            // 再按 2× 画布贴回去——覆盖的是整个取景框，不是中间小窗。
-            // 模型不接受输入或推理失败时才退回 Core Image 快速路径。
-            if let model = self.realtimeModel,
-               let enhanced = try? self.engine.enhancedPreview(base, model: model) {
-                let image = UIImage(cgImage: enhanced)
-                DispatchQueue.main.async {
-                    self.onResult?(image, "实时超清 · 全屏 · \(model.displayName)", fps)
-                }
-            } else {
-                let improved = Self.fastEnhance(base, context: self.context) ?? base
-                let image = UIImage(cgImage: improved)
-                DispatchQueue.main.async {
-                    self.onResult?(image, "实时增强 · 全屏（模型未就绪）", fps)
-                }
+            // v10.1 回退：前版把整帧切成 128px 块逐块过神经网络，一帧要跑几十次推理，
+            // 算力直接打满、视频管线堵死，点开胶囊就整个界面卡住。现在回到纯 Core Image
+            // 的快速通道：整帧 Lanczos 1.6× + 降噪 + 大半径低强度 unsharp，一帧一次计算。
+            // 真实模型只在成片（拍照/相册）路径上跑，预览不再假装过模型。
+            let improved = Self.fastEnhance(base, context: self.context) ?? base
+            let image = UIImage(cgImage: improved)
+            DispatchQueue.main.async {
+                self.onResult?(image, "实时超清 · 全屏", fps)
             }
         }
     }

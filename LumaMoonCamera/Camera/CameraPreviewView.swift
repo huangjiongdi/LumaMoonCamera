@@ -1,25 +1,61 @@
 import SwiftUI
 import AVFoundation
 
+/// 预览层仿射变换的纯数学部分：抽出来才能写单元测试。
+///
+/// 之前把平移和缩放拼成 `scale.rotated().translatedBy()`，
+/// `translatedBy` 在已缩放的坐标系里生效，位移量被 scale 放大，
+/// 于是 300×（视觉放大 1.6×）时画面被推出取景框，只剩左上角一块。
+/// 现在统一成「先缩放、再按屏幕像素平移」，并把位移/旋转限幅在安全范围内。
+enum PreviewTransform {
+    /// 反向抵消最大位移：画面宽/高的 6%。超过这个量就不是防抖，是把画面拖走。
+    static let motionLimit: CGFloat = 0.06
+    /// 反向微旋上限（弧度），约 1.7 度。
+    static let rollLimit: CGFloat = 0.03
+    /// 预览层视觉放大的上下限。
+    static let scaleRange: ClosedRange<CGFloat> = 1...2
+
+    static func make(scale: CGFloat, motion: CGPoint, roll: CGFloat, size: CGSize) -> CGAffineTransform {
+        let clampedScale = min(scaleRange.upperBound, max(scaleRange.lowerBound, scale))
+        let mx = min(motionLimit, max(-motionLimit, motion.x))
+        let my = min(motionLimit, max(-motionLimit, motion.y))
+        let r = min(rollLimit, max(-rollLimit, roll))
+        var transform = CGAffineTransform(scaleX: clampedScale, y: clampedScale)
+        if abs(r) > 0.0002 { transform = transform.rotated(by: r) }
+        // 直接写屏幕像素位移，不让缩放矩阵把位移再放大一次。
+        transform.tx = mx * size.width
+        transform.ty = my * size.height
+        return transform
+    }
+}
+
+/// 取景框。预览层是**普通子层**，不再当 UIView 的 backing layer。
+///
+/// 这个改动是 300× 以上「画面只剩三分之一」的根治办法：backing layer 一旦带上
+/// 非 1 的 transform，再写 `frame = bounds` 会被 UIKit 反解成 `bounds / scale`，
+/// 画面缩成 1/1.6 并贴到左上角。子层则可以用 bounds + position 精确定位，
+/// 放大只留在 transform 上，几何永远等于取景框本身。
 final class PreviewUIView: UIView {
-    override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
-    var previewLayer: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
-    /// 缓存上一次写入的旋转角与缩放：只要值没变就绝不重复写 AVFoundation。
+    let previewLayer = AVCaptureVideoPreviewLayer()
+    /// 缓存上一次写入的旋转角：只要值没变就绝不重复写 AVFoundation。
     var appliedRotation: CGFloat = .nan
     var appliedPreviewScale: CGFloat = 1
     private var appliedMotion: CGPoint = .zero
     private var appliedRoll: CGFloat = 0
+    /// 最近一次布局用的尺寸：SwiftUI 每次刷新都会调 updateUIView，只有尺寸真的变了才复位几何。
+    private(set) var geometrySize: CGSize = .zero
 
-    /// 实时 AI 超清望远的贴图，叠在取景框中央。
+    /// 实时 AI 超清望远的贴图，铺满整个取景框。
     private let enhanceLayer = CALayer()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .black
         clipsToBounds = true
+        previewLayer.videoGravity = .resizeAspectFill
+        layer.addSublayer(previewLayer)
         enhanceLayer.opacity = 0
         enhanceLayer.masksToBounds = true
-        // 铺满整个取景框：不再居中缩成 66% 宽的小窗，也不再裁圆角。
         enhanceLayer.contentsGravity = .resizeAspectFill
         enhanceLayer.cornerRadius = 0
         layer.addSublayer(enhanceLayer)
@@ -29,11 +65,42 @@ final class PreviewUIView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        previewLayer.frame = bounds
+        rebuildGeometry()
+    }
+
+    /// 预览层与贴图层的几何只在这里定，一律用 bounds + position。
+    private func rebuildGeometry() {
+        let size = bounds.size
+        guard size.width > 0, size.height > 0 else { return }
+        geometrySize = size
+        let centre = CGPoint(x: size.width / 2, y: size.height / 2)
+        let target = CGRect(origin: .zero, size: size)
+        let transform = PreviewTransform.make(scale: appliedPreviewScale,
+                                              motion: appliedMotion,
+                                              roll: appliedRoll,
+                                              size: size)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        enhanceLayer.frame = bounds
+        previewLayer.setAffineTransform(.identity)
+        previewLayer.bounds = target
+        previewLayer.position = centre
+        previewLayer.videoGravity = .resizeAspectFill
+        enhanceLayer.setAffineTransform(.identity)
+        enhanceLayer.bounds = target
+        enhanceLayer.position = centre
+        previewLayer.setAffineTransform(transform)
+        enhanceLayer.setAffineTransform(transform)
         CATransaction.commit()
+    }
+
+    /// 会话重配置、换 input、实时超清挂/摘输出之后都由主线程调一次：
+    /// 这些动作会让 AVFoundation 重排预览层，不复位就会留下错位的 geometry。
+    func resetPreviewGeometry() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.resetPreviewGeometry() }
+            return
+        }
+        rebuildGeometry()
     }
 
     /// 由 CameraController 直接调用，不经过 SwiftUI。
@@ -42,8 +109,9 @@ final class PreviewUIView: UIView {
     ///   - motion: 极致防抖的反向偏移（归一化到取景框宽高）。
     ///   - roll: 反向微旋角（弧度）。
     func applyZoomScale(_ scale: CGFloat, motion: CGPoint = .zero, roll: CGFloat = 0) {
-        let clamped = max(1, min(2, scale))
-        let moved = abs(clamped - appliedPreviewScale) > 0.005
+        let clamped = min(PreviewTransform.scaleRange.upperBound,
+                          max(PreviewTransform.scaleRange.lowerBound, scale))
+        let moved = abs(clamped - appliedPreviewScale) > 0.0005
             || abs(motion.x - appliedMotion.x) > 0.0005
             || abs(motion.y - appliedMotion.y) > 0.0005
             || abs(roll - appliedRoll) > 0.0004
@@ -51,15 +119,10 @@ final class PreviewUIView: UIView {
         appliedPreviewScale = clamped
         appliedMotion = motion
         appliedRoll = roll
+        guard bounds.size.width > 0, bounds.size.height > 0 else { return }
+        let transform = PreviewTransform.make(scale: clamped, motion: motion, roll: roll, size: bounds.size)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        // 先缩放，再微旋，最后按传感器算出来的量反向平移：画面被"扶正"。
-        var transform = CGAffineTransform(scaleX: clamped, y: clamped)
-        if abs(roll) > 0.0002 { transform = transform.rotated(by: roll) }
-        if abs(motion.x) > 0.0005 || abs(motion.y) > 0.0005 {
-            transform = transform.translatedBy(x: motion.x * bounds.width,
-                                               y: motion.y * bounds.height)
-        }
         previewLayer.setAffineTransform(transform)
         enhanceLayer.setAffineTransform(transform)
         CATransaction.commit()
@@ -89,7 +152,6 @@ struct CameraPreviewView: UIViewRepresentable {
         let view = PreviewUIView()
         view.previewLayer.session = session
         view.previewLayer.videoGravity = .resizeAspectFill
-        view.previewLayer.frame = view.bounds
         if let connection = view.previewLayer.connection, connection.isVideoRotationAngleSupported(90) {
             connection.videoRotationAngle = 90
             view.appliedRotation = 90
@@ -99,8 +161,9 @@ struct CameraPreviewView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: PreviewUIView, context: Context) {
-        if uiView.previewLayer.frame != uiView.bounds {
-            uiView.previewLayer.frame = uiView.bounds
+        // 只在取景框尺寸变化时复位，避免每次 SwiftUI 刷新都重写 CALayer。
+        if uiView.bounds.size != uiView.geometrySize {
+            uiView.resetPreviewGeometry()
         }
         if let connection = uiView.previewLayer.connection,
            uiView.appliedRotation.isNaN,

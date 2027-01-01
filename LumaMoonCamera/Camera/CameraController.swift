@@ -820,6 +820,9 @@ final class CameraController: NSObject, ObservableObject {
     private func setVideoOutputAttached(_ attached: Bool) {
         dispatchPrecondition(condition: .onQueue(sessionQueue))
         guard attached != videoOutputAttached else { return }
+        // 增删 output 会让 AVFoundation 重排预览层；先复位几何，配置完再复位一次，
+        // 否则之前写入的放大变换与新的层几何叠加，画面会缩成三分之一并贴边。
+        DispatchQueue.main.async { self.previewView?.resetPreviewGeometry() }
         if attached {
             session.beginConfiguration()
             let added = session.canAddOutput(videoOutput)
@@ -842,6 +845,7 @@ final class CameraController: NSObject, ObservableObject {
             session.commitConfiguration()
             videoOutputAttached = false
         }
+        DispatchQueue.main.async { self.previewView?.resetPreviewGeometry() }
     }
 
     private func setZoomInternal(_ requestedDisplayZoom: CGFloat, publishUI: Bool = true) {
@@ -983,6 +987,7 @@ final class CameraController: NSObject, ObservableObject {
             self.configureSession()
             self.session.startRunning()
             self.setZoomInternal(restore)
+            DispatchQueue.main.async { self.previewView?.resetPreviewGeometry() }
             let running = self.session.isRunning
             DispatchQueue.main.async {
                 self.isSessionRunning = running
@@ -1003,7 +1008,9 @@ final class CameraController: NSObject, ObservableObject {
         applyNativeZoom(applied, on: device, smooth: true)
         lockedLens = ZoomLens.lens(forDisplay: requested)
         let extraCrop = max(1, requested / applied)
-        let previewScale = min(12, max(1, extraCrop))
+        // 视觉放大与取景框的几何上限保持一致（PreviewTransform 也封顶 2×），
+        // 否则预览会按住一个层内不可能达到的倍数去缩放，看起来反而缩放不动。
+        let previewScale = min(PreviewTransform.scaleRange.upperBound, max(1, extraCrop))
         DispatchQueue.main.async { self.applyPreviewScale(previewScale) }
         guard publishUI else { return }
         let sampling = samplingText(display: requested)
@@ -1083,6 +1090,8 @@ final class CameraController: NSObject, ObservableObject {
         if let connection = photoOutput.connection(with: .video), connection.isVideoRotationAngleSupported(90) {
             connection.videoRotationAngle = 90
         }
+        // 换上另一颗镜头后预览层会按新设备的画幅重排，必须复位几何再重放当前变换。
+        DispatchQueue.main.async { self.previewView?.resetPreviewGeometry() }
         return true
     }
 
