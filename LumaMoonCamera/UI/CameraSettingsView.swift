@@ -108,7 +108,20 @@ struct CameraSettingsView: View {
 
                 Section("超长焦平滑（30× 以上）") {
                     Toggle("30× 以上强降噪平滑", isOn: $camera.tuning.ultraTeleSmoothEnabled)
-                    Text("30× 再往上，这颗镜头能给出的真实像素已经很少，数字变焦会把噪点放大成一粒粒芝麻，再被 4 倍超分一描边就是满屏颗粒，看起来像没超分。打开这一项，30× 以上改成先把颗粒整体抹平（中值滤波 + 两轮降噪 + 不超过 1.3 像素的轻柔化），再交 AI 超清，同时压低这一档的锐化和真实细节回注——目标是跟 30× 一样干净、画面平滑。关掉就回到原来那套高倍率重锐化口径，颗粒会回来。")
+                    if camera.tuning.ultraTeleSmoothEnabled {
+                        Slider(value: $camera.tuning.ultraTeleSmoothLevel, in: 0.3...1) {
+                            Text("抹平强度 \(Int(camera.tuning.ultraTeleSmoothLevel * 100))%")
+                        }
+                    }
+                    Text("30× 再往上，这颗镜头能给出的真实像素已经很少，数字变焦会把噪点放大成一粒粒芝麻，再被 4 倍超分一描边就是满屏颗粒，看起来像没超分。打开这一项，30× 以上分两步抹平：超清之前先中值滤波两遍、两轮亮度降噪、柔化到约 2.9 像素；超清之后再来一次按轮廓掩膜的混合，只把平坦区的颗粒糊掉，线条和轮廓保留原有锐度。同时压低这一档的锐化与真实细节回注，目标是跟 30× 一样干净。关掉就回到原来那套高倍率重锐化口径，颗粒会回来。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Section("拍摄方向") {
+                    Toggle("识别拍摄方向 · 自动旋转照片", isOn: $camera.tuning.autoRotatePhotoEnabled)
+                    Text("打开后每次按下快门前都会读一次设备的真实姿态：竖拿、横拿、倒拿，甚至稍微斜着拿，都按当前姿态把画面转成正立的再出片，不再一律当竖拍处理。用的是系统的 RotationCoordinator，带地平线微倾斜补偿。关掉后恢复原来的固定竖拍行为。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
