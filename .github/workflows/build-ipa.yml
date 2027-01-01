@@ -243,13 +243,13 @@ jobs:
         run: |
           set -euo pipefail
           FILES=(artifacts/LumaMoonCamera-iPhone16ProMax.ipa artifacts/SHA256SUMS.txt artifacts/model-report.json)
-          if gh release view v2.6 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload v2.6 "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          if gh release view v2.7 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload v2.7 "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create v2.6 "${FILES[@]}" \
+            gh release create v2.7 "${FILES[@]}" \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
-              --title 'Luma Moon Camera v2.6' \
-              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v2.6 fixes ultra telephoto output above 30x, which previously came out full of grain and looked as if no super resolution had been applied. A new standalone setting, Ultra tele smooth at 30x and above, is on by default. Above 30x the frame is now flattened first: median filter, two passes of luminance noise reduction with sharpness pinned near zero, a gentle blur whose radius grows with the noise slider but never exceeds about 1.3 pixels, and one very light structure pass so the picture does not go flat. Only then does the frame go to super resolution, and the sharpening gain and real-detail re-injection for that band are deliberately reduced so the grain that was just removed is not drawn back in as speckles. Denoise strength still follows the slider, and a helper is covered by unit tests so 30x really removes grain instead of just nudging it. The switch is independent of the multi-frame fusion toggle and of the high zoom edge boost, so turning it off restores the previous sharpening-first behaviour. Multi-frame fusion remains off by default, super moon keeps its three frames, and the gallery still opens on the most recently written shot.'
+              --title 'Luma Moon Camera v2.7' \
+              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v2.7 keeps the ultra telephoto smoothing band from 2.6 and rebuilds photo saving, which kept failing with PHPhotosErrorDomain 3301. The saver now asks ImageIO for the real image type and keeps the temporary file extension and the declared uniform type identifier in sync with it, instead of guessing from the first bytes. Delivery then walks several paths across three backoff rounds: file based resource insertion with the original container, a metadata stripped copy and a JPEG 0.98 copy, the UIImage creation request, and the legacy album writer with a twelve second timeout. Library permission is requested before the first change request, which removes one common cause of 3301. If every path is still refused the master file is written to the in app album at full size and quality and a retry button stays available, so no shot is lost. Above 30x grain is still flattened before super resolution and the sharpening gain for that band is lowered, with a standalone switch in settings. Multi-frame fusion stays off by default and super moon keeps its three frames.'
           fi
-          gh release view v2.6 --repo "$GITHUB_REPOSITORY" --json url,assets
+          gh release view v2.7 --repo "$GITHUB_REPOSITORY" --json url,assets
