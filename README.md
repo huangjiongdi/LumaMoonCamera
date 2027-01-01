@@ -18,7 +18,7 @@
 - 超级像素不再校验“原生镜头是否就位”，按下快门就拍，拍完立即跑超分。
 - 闪光灯、曝光补偿、ISO、快门、白平衡、焦距位置、降噪、锐度、网格、水平仪、定时和 HEIF/JPEG。
 - 提高内存上限 entitlement、分块写入、超分画布上限 48MP、内存/模型/编码失败提示与兼容增强降级。
-- 相册写入强制执行：临时文件、内存数据、仅添加权限、读写权限、剥元数据重编码、转 JPEG 同步写入六条通道依次尝试；正常路径只写系统相册一份，只有六条全失败时才在应用内留一份原尺寸副本供导出。
+- 相册写入强制执行：先用 ImageIO 读出真实 UTI 并对齐扩展名与 `uniformTypeIdentifier`，再按「原始容器 / 剥元数据副本 / JPEG 0.98 副本」的临时文件通道、`creationRequestForAsset(from:)` 通道、`UIImageWriteToSavedPhotosAlbum` 老入口依次尝试，外面套三轮退避；首次请求前先要到仅添加权限。全部失败也不会丢照片：立刻在应用内留一份原尺寸、原画质的母版并给「重试存相册」。
 
 ## 真实能力边界
 
@@ -37,7 +37,7 @@
 - `P12_PASSWORD`：p12 密码。
 - `KEYCHAIN_PASSWORD`：临时构建钥匙串密码。
 
-证书和描述文件不进入 Git 历史。构建成功后 IPA、`SHA256SUMS.txt` 和 `model-report.json` 直接发布到 `v2.4` Release，不使用中间 Actions artifacts。
+证书和描述文件不进入 Git 历史。构建成功后 IPA、`SHA256SUMS.txt` 和 `model-report.json` 直接发布到 `v2.7` Release，不使用中间 Actions artifacts。
 
 ## v2.6：30× 以上先把颗粒抹平，再超清
 
@@ -119,3 +119,10 @@ python Scripts/convert_models.py
 brew install xcodegen
 xcodegen generate --spec project.yml
 ```
+## 版本
+
+### v2.7
+
+- 30× 以上独立开关「超长焦平滑（30× 以上）」默认打开：先中值滤波 + 两轮降噪把颗粒整体抹平，最多 1.3 像素轻柔化，再交 AI 超清，同时压低这一档的锐化增益与真实细节回注，出片跟 30× 一样干净，不再「看起来像没超分」。
+- 保存链整体重写以终结 `PHPhotosErrorDomain 3301`：真实 UTI 探测、扩展名与 UTI 对齐、多通道 + 三轮退避、老相册入口兜底、进入前先取权限；全部失败时落应用内母版并保留重试按钮，不再只弹一句「保存失败」。
+- 多帧合成仍是默认关，超级月亮仍是三帧对齐。
