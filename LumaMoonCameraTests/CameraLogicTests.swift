@@ -941,36 +941,8 @@ final class ExtremeStabilizationTests: XCTestCase {
     }
 }
 
-/// v3.3：非线性变焦 / 自适应镜头两个开关必须默认关闭，且旧存档读出来也是关闭。
-final class ZoomModeSwitchTests: XCTestCase {
-    func testZoomSwitchesDefaultToLegacyBehaviour() {
-        let tuning = CaptureTuning()
-        XCTAssertFalse(tuning.nonlinearZoomEnabled, "默认必须和之前完全一样：分段锁镜头")
-        XCTAssertFalse(tuning.adaptiveLensEnabled, "自适应镜头默认关闭，不能自己换镜头")
-    }
-
-    func testZoomSwitchesSurviveRoundTrip() throws {
-        var tuning = CaptureTuning()
-        tuning.nonlinearZoomEnabled = true
-        tuning.adaptiveLensEnabled = true
-        let data = try JSONEncoder().encode(tuning)
-        let decoded = try JSONDecoder().decode(CaptureTuning.self, from: data)
-        XCTAssertTrue(decoded.nonlinearZoomEnabled)
-        XCTAssertTrue(decoded.adaptiveLensEnabled)
-    }
-
-    func testLegacyArchiveWithoutZoomSwitchesDecodesOff() throws {
-        var tuning = CaptureTuning()
-        // 模拟旧存档：把两个键挖掉再解一次。
-        var object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(tuning)) as? [String: Any] ?? [:]
-        object.removeValue(forKey: "nonlinearZoomEnabled")
-        object.removeValue(forKey: "adaptiveLensEnabled")
-        let stripped = try JSONSerialization.data(withJSONObject: object)
-        let decoded = try JSONDecoder().decode(CaptureTuning.self, from: stripped)
-        XCTAssertFalse(decoded.nonlinearZoomEnabled)
-        XCTAssertFalse(decoded.adaptiveLensEnabled)
-    }
-
+/// 镜头映射固定：不再有自适应挑选，倍率归属就是老的 0.5–0.9 / 1–4.9 / 5 以上。
+final class ZoomLensMappingTests: XCTestCase {
     func testLensMappingStaysFixedWithoutAdaptive() {
         XCTAssertEqual(ZoomLens.lens(forDisplay: 0.5), .ultraWide)
         XCTAssertEqual(ZoomLens.lens(forDisplay: 0.9), .ultraWide)

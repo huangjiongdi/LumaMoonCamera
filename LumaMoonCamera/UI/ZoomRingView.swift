@@ -73,7 +73,7 @@ struct ZoomRingView: View {
                     Text(displayZoom(shownZoom))
                         .font(.system(size: 26, weight: .semibold, design: .rounded))
                         .monospacedDigit()
-                    Text(snapToStops ? "原生光学档位" : "非线性变焦")
+                    Text(snapToStops ? "原生光学档位" : "连续变焦")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
