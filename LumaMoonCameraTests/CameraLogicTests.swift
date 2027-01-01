@@ -1080,9 +1080,10 @@ final class AdaptiveLensTests: XCTestCase {
         // 自适应镜头单独打开时不能走虚拟多摄：虚拟相机没法强制指定某一颗物理镜头，
         // 那样"按距离换镜头"根本落不了地，只能挂物理镜头由 adaptiveLens 决定。
         XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: false, adaptive: true))
-        // v11.0：两个都开时虚拟多摄退场，交给自适应按距离选物理镜头。
-        // 之前两个都开也挂虚拟多摄，倍率基准一换，0.5× 被顶到 1.0、1× 落到超广角视野。
-        XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: true))
+        // v11.2 回退到 v10.1 语义：只要非线性变焦打开就挂虚拟多摄。
+        // 用户实测 v11.1「开了非线性跟没开一样」——因为两个开关都开时虚拟多摄退场，
+        // 整段又回到按倍率锁物理镜头，非线性变焦形同摆设。
+        XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: true))
     }
 }
 
@@ -1090,11 +1091,10 @@ final class AdaptiveLensTests: XCTestCase {
 final class ZoomRoutingTests: XCTestCase {
     func testVirtualCameraOnlyForNonlinearZoom() {
         XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: false))
-        // v11.0：两个都开时虚拟多摄退场，交给自适应按距离选物理镜头。
-        // 之前两个都开也挂虚拟多摄，倍率基准一换，0.5× 被顶到 1.0、1× 落到超广角视野。
-        XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: true))
+        // v11.2：非线性变焦优先。两个都开也走虚拟多摄，非线性变焦才会真的连续推近。
+        XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: true))
         XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: false, adaptive: true),
-                       "自适应要按距离强制指定物理镜头，不能用虚拟多摄")
+                       "只开自适应时要按距离强制指定物理镜头，不能用虚拟多摄")
         XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: false, adaptive: false))
     }
 
@@ -1386,5 +1386,98 @@ final class MoonPhaseDetectorTests: XCTestCase {
         let observation = try XCTUnwrap(MoonPhaseDetector.observe(image: image, disc: disc))
         XCTAssertEqual(observation.illuminatedFraction, 0.78, accuracy: 0.12)
         XCTAssertTrue(observation.waxing)
+    }
+}
+
+/// v11.2：5× 以上五档手持防抖。核心诉求是"每档都要有实际作用，不能只是摆设"，
+/// 所以这里直接对参数表做可核验的断言：档与档之间必须真有差别、且方向单调。
+final class StabilizationLevelTests: XCTestCase {
+    func testFiveLevelsExist() {
+        XCTAssertEqual(StabilizationLevel.allCases.count, 5)
+        XCTAssertEqual(StabilizationLevel.allCases.map(\.title), ["轻微", "标准", "正常", "中等", "超强"])
+    }
+
+    func testEveryLevelDiffersFromThePreviousInRealParameters() {
+        let profiles = StabilizationLevel.allCases.map(\.profile)
+        for (a, b) in zip(profiles, profiles.dropFirst()) {
+            let diffs = [a.smoothing != b.smoothing,
+                         a.limit != b.limit,
+                         a.follow != b.follow,
+                         a.deadband != b.deadband,
+                         a.baseGain != b.baseGain,
+                         a.gainCap != b.gainCap,
+                         a.cropMargin != b.cropMargin]
+            XCTAssertGreaterThanOrEqual(diffs.filter { $0 }.count, 4,
+                                        "相邻两档至少要在 4 个真实参数上不同，否则就是空壳档位")
+        }
+    }
+
+    func testParametersAreMonotonicAcrossLevels() {
+        let profiles = StabilizationLevel.allCases.map(\.profile)
+        for (a, b) in zip(profiles, profiles.dropFirst()) {
+            XCTAssertLessThan(a.limit, b.limit, "抵消上限必须逐档变强")
+            XCTAssertLessThan(a.smoothing, b.smoothing, "低通系数必须逐档跟得更紧")
+            XCTAssertLessThan(a.deadband, b.deadband, "死区必须逐档变小")
+            XCTAssertGreaterThan(a.follow, b.follow, "构图跟手必须逐档变慢（锁得更紧）")
+            XCTAssertLessThan(a.baseGain, b.baseGain)
+            XCTAssertLessThan(a.gainCap, b.gainCap)
+            XCTAssertLessThan(a.cropMargin, b.cropMargin)
+        }
+    }
+
+    func testGainScalesWithZoomAndSaturatesAtCap() {
+        for level in StabilizationLevel.allCases {
+            let profile = level.profile
+            XCTAssertEqual(profile.gain(displayZoom: 5), profile.baseGain, accuracy: 1e-9)
+            XCTAssertGreaterThan(profile.gain(displayZoom: 20), profile.gain(displayZoom: 5))
+            XCTAssertEqual(profile.gain(displayZoom: 300), profile.gainCap, accuracy: 1e-9)
+            XCTAssertLessThanOrEqual(profile.gain(displayZoom: 300), profile.gainCap)
+        }
+        // 同一倍率下档位越高，补偿越强——这是"五档真的不同"最直接的证据。
+        let at20 = StabilizationLevel.allCases.map { $0.profile.gain(displayZoom: 20) }
+        XCTAssertEqual(at20, at20.sorted())
+    }
+
+    func testStabilizationStartsAtFiveTimesNotTwenty() {
+        XCTAssertEqual(CameraController.stabilizationZoomThreshold, 5)
+        XCTAssertEqual(CameraController.stabilizationReleaseZoomThreshold, 4)
+    }
+
+    func testOldSettingsFallBackToNormalLevel() throws {
+        var object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(CaptureTuning())) as? [String: Any] ?? [:]
+        object.removeValue(forKey: "stabilizationLevel")
+        let data = try JSONSerialization.data(withJSONObject: object)
+        let decoded = try JSONDecoder().decode(CaptureTuning.self, from: data)
+        XCTAssertEqual(decoded.stabilizationLevel, .normal)
+    }
+
+    func testOldMoonPhasePrioritySettingsStillDecode() throws {
+        var object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(CaptureTuning())) as? [String: Any] ?? [:]
+        object["moonPhasePriority"] = "calendar"
+        let data = try JSONSerialization.data(withJSONObject: object)
+        let decoded = try JSONDecoder().decode(CaptureTuning.self, from: data)
+        XCTAssertEqual(decoded.moonPhasePriority, .calendar, "旧存档字段必须还能读，不能因为停用就崩")
+    }
+}
+
+/// v11.2：超级月亮一律满月。形状不再取决于识别或日期，只取决于"贴满整盘"。
+final class FullMoonRenderingTests: XCTestCase {
+    func testFullIlluminationMapsToFullMoonTitle() {
+        let state = MoonPhaseMath.capturedState(illuminatedFraction: 1.0, waxing: true, confidence: 1.0)
+        XCTAssertEqual(state.phase, .fullMoon)
+        XCTAssertEqual(state.illuminatedFraction, 1.0, accuracy: 1e-9)
+    }
+
+    func testWholeDiscIsLitWhenFractionIsOne() {
+        // 满月时圆盘内任意点都算被照亮，不再有任何明暗界线。
+        for dx in stride(from: -0.9, through: 0.9, by: 0.3) {
+            for dy in stride(from: -0.9, through: 0.9, by: 0.3) where dx * dx + dy * dy < 1 {
+                XCTAssertTrue(MoonPhaseMath.isLit(dx: CGFloat(dx), dy: CGFloat(dy),
+                                                  illuminatedFraction: 1.0, waxing: true))
+                XCTAssertTrue(MoonPhaseMath.isLit(dx: CGFloat(dx), dy: CGFloat(dy),
+                                                  illuminatedFraction: 1.0, waxing: false),
+                              "满月不分盈亏方向，整盘都亮")
+            }
+        }
     }
 }

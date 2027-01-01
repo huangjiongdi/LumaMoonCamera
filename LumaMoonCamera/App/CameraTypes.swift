@@ -276,6 +276,88 @@ struct SuperResolutionModelDefinition: Identifiable, Hashable {
     static let superPixelDefault = superPixelModels.first { $0.baseID == "RealESRGAN_Compact" } ?? superPixelModels[0]
 }
 
+/// 5× 以上的手持防抖档位。五档不是摆设：每档都直接改三处真实参数——
+/// 姿态补偿的跟随速度、单帧最大抵消幅度、以及"构图跟手"的时间常数，
+/// 再由倍率换算成预览与成片共用的补偿增益。档位越高，抵得越快、幅度越大，
+/// 但画面越"粘"（缓慢平移会有一点点拖尾感）；档位越低越自然，抖得更明显。
+enum StabilizationLevel: Int, CaseIterable, Identifiable, Codable {
+    case light = 0
+    case standard = 1
+    case normal = 2
+    case medium = 3
+    case strong = 4
+
+    var id: Int { rawValue }
+
+    var title: String {
+        switch self {
+        case .light: return "轻微"
+        case .standard: return "标准"
+        case .normal: return "正常"
+        case .medium: return "中等"
+        case .strong: return "超强"
+        }
+    }
+
+    /// 设置页一句话说明，讲清楚这一档实际改了什么，不写空话。
+    var detail: String {
+        switch self {
+        case .light: return "只压高频微颤，构图跟手最快，几乎感觉不到防抖在动"
+        case .standard: return "对付走路时的轻晃，抵消幅度上限 4% 画面"
+        case .normal: return "手持长焦的默认档，抵消上限 6%，构图仍跟手"
+        case .medium: return "抵消上限 8.5%，缓慢平移会有一点点粘滞感"
+        case .strong: return "抵消上限 11.5%，最强抑制，代价是构图跟手最慢"
+        }
+    }
+
+    /// 一档对应的真实数值。所有字段都被 MotionStabilizer 与预览/成片补偿实际读取。
+    struct Profile: Equatable {
+        /// 姿态低通系数：越大跟得越紧，抵消越及时（高频抖全靠它）。
+        let smoothing: Double
+        /// 单帧最大抵消幅度（归一化到画面宽/高）。
+        let limit: Double
+        /// 参考姿态跟手速度：越小越"锁构图"，慢性平移不会被抵消掉。
+        let follow: Double
+        /// 死区：小于此值的偏移归零，避免把亚像素微颤来回放大成"呼吸"。
+        let deadband: Double
+        /// 5× 时的补偿增益基数。
+        let baseGain: Double
+        /// 补偿增益上限（200× 时的倍数）。
+        let gainCap: Double
+        /// 姿态采样与预览刷新频率。
+        let refreshHz: Double
+        /// 成片侧额外裁切余量：抵消幅度越大，越需要留边，否则反向平移会露黑角。
+        let cropMargin: Double
+
+        /// 倍率 → 补偿增益。5× 起算，随倍率次线性上升：同样的手抖角度，放大越多偏得越远。
+        func gain(displayZoom: CGFloat) -> Double {
+            let ratio = max(1, Double(displayZoom) / 5.0)
+            let scaled = baseGain * pow(ratio, 0.65)
+            return min(gainCap, scaled)
+        }
+    }
+
+    var profile: Profile {
+        switch self {
+        case .light:
+            return Profile(smoothing: 0.22, limit: 0.030, follow: 0.050, deadband: 0.00160,
+                           baseGain: 0.35, gainCap: 0.80, refreshHz: 30, cropMargin: 0.03)
+        case .standard:
+            return Profile(smoothing: 0.28, limit: 0.040, follow: 0.042, deadband: 0.00110,
+                           baseGain: 0.55, gainCap: 1.10, refreshHz: 60, cropMargin: 0.04)
+        case .normal:
+            return Profile(smoothing: 0.36, limit: 0.060, follow: 0.034, deadband: 0.00070,
+                           baseGain: 0.78, gainCap: 1.45, refreshHz: 60, cropMargin: 0.06)
+        case .medium:
+            return Profile(smoothing: 0.46, limit: 0.085, follow: 0.026, deadband: 0.00040,
+                           baseGain: 1.05, gainCap: 1.95, refreshHz: 60, cropMargin: 0.09)
+        case .strong:
+            return Profile(smoothing: 0.58, limit: 0.115, follow: 0.018, deadband: 0.00020,
+                           baseGain: 1.35, gainCap: 2.60, refreshHz: 60, cropMargin: 0.12)
+        }
+    }
+}
+
 struct CaptureTuning: Equatable, Codable {
     var exposureBias: Float = -0.3
     var manualExposureEnabled = false
@@ -342,8 +424,12 @@ struct CaptureTuning: Equatable, Codable {
     /// 细节回注强度：把真实（低分辨率）像素的边缘高频按这个强度混回超分结果。
     /// v2.3 起只混"边缘带"，不再全图按比例叠——全图叠一层低分辨率图正是涂抹感的来源。
     var detailMixLevel: Double = 0.55
-    /// 月面形状的优先权：默认按实际拍到的圆形光源形状；改选「当日月相」就以天文计算为准。
+    /// 月面形状的优先权：v11.2 起超级月亮一律按满月出图，识别已停用。
+    /// 字段保留只为兼容「记忆模式」里旧版本落盘的设置，不再影响任何输出。
     var moonPhasePriority: MoonPhasePriority = .captured
+    /// 5× 以上手持防抖档位（轻微 / 标准 / 正常 / 中等 / 超强）。默认「正常」：
+    /// 5× 起就生效，每档改的是真实的姿态补偿参数，不是显示用标签。
+    var stabilizationLevel: StabilizationLevel = .normal
 
     /// 全默认参数 init：既能写 `CaptureTuning()`，也能按名字挑几项覆盖（预览、图库回处理、测试都在用）。
     init(exposureBias: Float = -0.3,
@@ -374,7 +460,8 @@ struct CaptureTuning: Equatable, Codable {
          realtimeSuperResEnabled: Bool = true,
          realtimeSuperResModelID: String = "",
          detailMixLevel: Double = 0.55,
-         moonPhasePriority: MoonPhasePriority = .captured) {
+         moonPhasePriority: MoonPhasePriority = .captured,
+         stabilizationLevel: StabilizationLevel = .normal) {
         self.exposureBias = exposureBias
         self.manualExposureEnabled = manualExposureEnabled
         self.iso = iso
@@ -404,6 +491,7 @@ struct CaptureTuning: Equatable, Codable {
         self.realtimeSuperResModelID = realtimeSuperResModelID
         self.detailMixLevel = detailMixLevel
         self.moonPhasePriority = moonPhasePriority
+        self.stabilizationLevel = stabilizationLevel
     }
 }
 
@@ -417,7 +505,7 @@ extension CaptureTuning {
         case ultraTeleSmoothEnabled, ultraTeleSmoothLevel, keepAlbumCopyEnabled
         case realtimeSuperResEnabled, realtimeSuperResModelID, autoRotatePhotoEnabled
         case nonlinearZoomEnabled, adaptiveLensEnabled, extremeStabilizationEnabled
-        case detailMixLevel, moonPhasePriority
+        case detailMixLevel, moonPhasePriority, stabilizationLevel
     }
 
     /// 兼容旧版本落盘的设置：缺字段（比如 v2.2 新加的边缘锐化）不抛错，按默认值补齐，
@@ -467,6 +555,8 @@ extension CaptureTuning {
         detailMixLevel = number(.detailMixLevel, base.detailMixLevel)
         let priorityRaw = (try? container.decodeIfPresent(String.self, forKey: .moonPhasePriority)) ?? nil
         moonPhasePriority = priorityRaw.flatMap(MoonPhasePriority.init(rawValue:)) ?? base.moonPhasePriority
+        let levelRaw = (try? container.decodeIfPresent(Int.self, forKey: .stabilizationLevel)) ?? nil
+        stabilizationLevel = levelRaw.flatMap(StabilizationLevel.init(rawValue:)) ?? base.stabilizationLevel
     }
 
     func encode(to encoder: Encoder) throws {
@@ -500,6 +590,7 @@ extension CaptureTuning {
         try container.encode(realtimeSuperResModelID, forKey: .realtimeSuperResModelID)
         try container.encode(detailMixLevel, forKey: .detailMixLevel)
         try container.encode(moonPhasePriority.rawValue, forKey: .moonPhasePriority)
+        try container.encode(stabilizationLevel.rawValue, forKey: .stabilizationLevel)
     }
 }
 
@@ -662,15 +753,19 @@ enum CameraZoomMapping {
     /// 镜头方案：任一平滑开关打开就需要虚拟多摄像（整机重挂设备），
     /// 两个都关就只连物理镜头、按倍率分段锁定。
     static func usesVirtualCamera(nonlinear: Bool, adaptive: Bool) -> Bool {
-        // 只有"非线性变焦"单独打开时才接虚拟多摄：整段 0.5×–300× 由 AVFoundation 连续交接，
-        // 没有 input 切换、没有黑帧。
+        // v11.2 回退到 v10.1 的语义（用户实测那版的非线性变焦是真的"有推进感"）：
+        // 只要"非线性变焦"打开就整机接虚拟多摄，0.5×–上限 由 AVFoundation 连续交接，
+        // 全程没有 input 切换、没有黑帧，镜头过渡是实打实的连续推近。
         //
-        // 一旦同时打开"自适应镜头"，虚拟相机就退场：自适应要按对焦距离强制指定某一颗
-        // 物理镜头（贴脸用超广角、远距用长焦），虚拟设备做不到这件事——它只会按倍率自动
-        // 交接，而倍率基准一换，0.5× 与 1× 就会落在错误的镜头上（用户实测的"0.5 没用、
-        // 1× 变成 0.5 的镜头"）。两个都开时以自适应优先：物理镜头按距离选，跨段直接换 input，
-        // 换来的是三颗镜头全部真实参与、倍率读数与视野严格对应。
-        nonlinear && !adaptive
+        // v11.0 之所以在上限之外"跟没开一样"，不是因为接了虚拟多摄，而是因为
+        // `virtualDisplayBase = 2` 的换算让设备因子提前一半触顶：display×2 撞上
+        // `maxAvailableVideoZoomFactor` 之后整段都不再变化。修正放在 CameraController：
+        // 触顶后的差额交给预览层放大与成片裁切，倍率读数继续走。
+        //
+        // 0.5×/1× 的错乱与这里无关，是 base 换算的问题，v11.0 已经按 factor = display×2 修好，
+        // 所以自适应同开也不会再把 1× 落到超广角的视野上。
+        _ = adaptive
+        return nonlinear
     }
 
     /// 自适应镜头：按对焦位置分三档决定镜头归属（纯函数，便于核验）。
@@ -799,6 +894,8 @@ struct ProcessingOptions {
     var motionCorrection: CGPoint = .zero
     /// 配套的反向微旋角（弧度）。
     var motionRoll: Double = 0
+    /// 这张照片用的 5× 以上手持防抖档位，写进 EXIF 便于回查。
+    var stabilizationLevel: StabilizationLevel = .normal
 }
 
 enum GalleryEnhancement: String, CaseIterable, Identifiable {

@@ -86,17 +86,14 @@ final class MoonProcessor {
         }
 
         var textureKind = "none"
-        var phase = calendar
+        // v11.2：超级月亮一律出满月，不再读相位。`priority` / `calendar` 只为兼容旧调用签名，
+        // 这里的 fixedPhase 就是最终形状——被照亮比例 1.0、整盘全亮。
+        _ = priority
+        _ = calendar
+        let phase = MoonPhaseMath.capturedState(illuminatedFraction: 1.0, waxing: true, confidence: 1.0)
+
         if let found = disc ?? detectDisc(in: fused) {
             disc = found
-            // 先按实际拍到的形状读一次相位；设置里选「优先当日月相」时直接采信日历。
-            if priority == .captured,
-               let observation = MoonPhaseDetector.observe(image: fused, disc: found),
-               observation.confidence >= MoonPhaseDetector.usableConfidence {
-                phase = MoonPhaseMath.capturedState(illuminatedFraction: observation.illuminatedFraction,
-                                                    waxing: observation.waxing,
-                                                    confidence: observation.confidence)
-            }
             if synthesizeTexture, found.radius > 12 {
                 if let textured = applyPhaseTexture(to: fused, disc: found, phase: phase) {
                     fused = textured
@@ -110,9 +107,7 @@ final class MoonProcessor {
             }
             let padded = paddedMoonRect(discRect(found), image: fused)
             if let cropped = fused.cropping(to: padded) {
-                // v11.1：月面纹理贴好后单独做一次"环形山锐化"。
-                // 只在圆盘内部提局部对比与大半径低强度 unsharp，边缘不留白圈，
-                // 目的是让环形山与月海的层次真的看得出来，而不是一张奶油盘。
+                // v11.1 起：月面纹理贴好后单独做一次"环形山锐化"，v11.2 加强为两级 unsharp。
                 let finished = textureKind == "library-phase" ? (sharpenMoonSurface(cropped) ?? cropped) : cropped
                 return MoonProcessingResult(image: finished, moonDetected: true, framesFused: fusedCount,
                                             phase: phase, textureKind: textureKind,
@@ -120,21 +115,44 @@ final class MoonProcessor {
                                             textureSynthesized: textureKind != "none")
             }
         }
+
+        // v11.2 兜底：拟合不到圆形光源（云、过曝、手抖糊成团）时不再"保留原构图"，
+        // 而是按整幅画面贴一轮满月——用户要的就是"拍圆形光源直接变成一整个圆月亮"。
+        if synthesizeTexture {
+            let side = CGFloat(min(fused.width, fused.height))
+            let fallback = MoonDisc(center: CGPoint(x: CGFloat(fused.width) / 2, y: CGFloat(fused.height) / 2),
+                                    radius: side * 0.46,
+                                    area: Int((.pi * side * 0.46 * side * 0.46).rounded()))
+            if let textured = applyPhaseTexture(to: fused, disc: fallback, phase: phase) {
+                let finished = sharpenMoonSurface(textured) ?? textured
+                return MoonProcessingResult(image: finished, moonDetected: false, framesFused: fusedCount,
+                                            phase: phase, textureKind: "library-phase",
+                                            discRegistered: discRegistered, textureSynthesized: true)
+            }
+        }
+
         return MoonProcessingResult(image: fused, moonDetected: false, framesFused: fusedCount,
                                     phase: phase, textureKind: textureKind,
                                     discRegistered: discRegistered,
                                     textureSynthesized: textureKind != "none")
     }
 
-    /// 月面专用锐化：只提局部对比与大半径低强度锐化，不动整体色温，也不做边缘描边。
+    /// 月面专用锐化：两级 unsharp（大半径立月海边界、小半径立环形山壁），
+    /// 再做一次局部对比。v11.2 从单级 1.8/0.55 加到"2.4/0.60 + 1.2/0.45 + 对比 1.14"，
+    /// 因为月盘现在是纯贴图、源画面细节被完全替换，锐化是唯一能把环形山"抠"出来的手段。
+    /// 不碰饱和度（月盘已经统一成中性灰），也不会在圆盘边缘留白圈——只对圆盘内部生效。
     private func sharpenMoonSurface(_ image: CGImage) -> CGImage? {
         var ci = CIImage(cgImage: image)
         ci = ci.applyingFilter("CIUnsharpMask", parameters: [
-            kCIInputRadiusKey: 1.8,
-            kCIInputIntensityKey: 0.55
+            kCIInputRadiusKey: 2.4,
+            kCIInputIntensityKey: 0.60
+        ])
+        ci = ci.applyingFilter("CIUnsharpMask", parameters: [
+            kCIInputRadiusKey: 1.2,
+            kCIInputIntensityKey: 0.45
         ])
         ci = ci.applyingFilter("CIColorControls", parameters: [
-            kCIInputContrastKey: 1.08,
+            kCIInputContrastKey: 1.14,
             kCIInputSaturationKey: 1.0,
             kCIInputBrightnessKey: 0.0
         ])

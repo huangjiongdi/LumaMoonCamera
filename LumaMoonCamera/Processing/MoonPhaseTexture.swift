@@ -58,16 +58,23 @@ enum MoonPhaseLibrary {
 
 /// 把内置月面纹理按目标相位贴到已经识别出来的圆盘上。
 enum MoonPhaseRenderer {
-    /// 纹理参与混合的默认强度：v11.0 从 0.82 抬到 0.90，
-    /// 配合下面的对比拉伸，环形山才真正看得见（0.82 在手机上还是一张奶油盘）。
-    static let defaultStrength: Double = 0.90
+    /// 纹理参与混合的默认强度：v11.2 抬到 0.95——超级月亮不再按相位抠明暗，
+    /// 整块月盘就是一张满月贴图，纹理必须几乎完全覆盖原画面，否则相机的黄/蓝偏色会透出来。
+    static let defaultStrength: Double = 0.95
 
+    /// v11.2：超级月亮一律出满月。
+    ///
+    /// 用户实测放弃了"按日期/按识别结果选月相"这条路，要求"直接贴一个满月全月上去"。
+    /// 于是这里不再读 `state.illuminatedFraction` 做明暗界线，整块圆盘全亮；
+    /// 同时把输出改成严格中性灰白（R=G=B），消除传感器白平衡在月面暗部留下的
+    /// 蓝紫/黄绿色块——"全月亮颜色都要一致"。
     @discardableResult
     static func apply(base: CGContext,
                       center: CGPoint,
                       radius: CGFloat,
                       state: MoonPhaseState,
                       strength: Double = MoonPhaseRenderer.defaultStrength,
+                      fullDisc: Bool = true,
                       width: Int,
                       height: Int) -> Bool {
         guard radius >= 8, width > 0, height > 0,
@@ -93,10 +100,12 @@ enum MoonPhaseRenderer {
                 let mask = distance <= inner ? 1.0 : max(0, (limit - distance * limit) / feather)
                 guard mask > 0.01 else { continue }
 
-                // 相位：waxing 亮面在右，waning 镜像。几何与单元测试共用同一套公式。
-                let lit = MoonPhaseMath.isLit(dx: dx, dy: dy,
-                                              illuminatedFraction: state.illuminatedFraction,
-                                              waxing: state.waxing)
+                // v11.2：整盘全亮。只有显式要求按相位渲染时才走几何界线（单元测试与回归对照用）。
+                let lit = fullDisc
+                    ? true
+                    : MoonPhaseMath.isLit(dx: dx, dy: dy,
+                                          illuminatedFraction: state.illuminatedFraction,
+                                          waxing: state.waxing)
 
                 // 纹理采样：圆盘占满贴图，中心 0.5，半径 0.5。
                 let u = 0.5 + dx * 0.5
@@ -105,11 +114,14 @@ enum MoonPhaseRenderer {
                 let ty = min(textureSize - 1, max(0, Int(v * Double(textureSize))))
                 let texIndex = (ty * textureSize + tx) * 4
                 // 贴图是预乘 alpha：圆盘边缘自然变暗，正好当边缘羽化用。
-                let texValue = Double(texturePixels[texIndex]) / 255.0
-                // 对比拉伸：把月面的亮部/月海冬冬拉出层次，环形山的边缘才立得住。
-                // 0.14 以下是月海阴影、0.80 以上是高地亮面，线性压到 0…1 再轻微提亮中间调。
-                let shaped = min(1, max(0, (texValue - 0.14) / 0.66))
-                let relief = pow(shaped, 0.82)
+                // 取三通道平均后统一成灰度：贴图本身若带轻微色偏，也不会在成片里变成色块。
+                let texValue = (Double(texturePixels[texIndex])
+                                + Double(texturePixels[texIndex + 1])
+                                + Double(texturePixels[texIndex + 2])) / (3.0 * 255.0)
+                // 对比拉伸：v11.2 把窗口收窄到 0.08…0.74、gamma 压到 0.70，
+                // 月海的暗部更沉、环形山壁的亮边更立——这是"看得见环形山"的关键一步。
+                let shaped = min(1, max(0, (texValue - 0.08) / 0.66))
+                let relief = pow(shaped, 0.70)
 
                 let index = (y * width + x) * 4
                 let r = Double(basePixels[index])
@@ -118,14 +130,16 @@ enum MoonPhaseRenderer {
                 let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
                 guard luminance > 2 else { continue }
 
-                let limb = 0.84 + 0.16 * (1 - r2).squareRoot()
-                let target = (46 + 209 * relief * limb) * (lit ? 1.0 : 0.10)
+                let limb = 0.86 + 0.14 * (1 - r2).squareRoot()
+                let target = (28 + 227 * relief * limb) * (lit ? 1.0 : 0.10)
                 let alpha = mask * clampedStrength
                 let mixed = luminance * (1 - alpha) + target * alpha
-                let scale = mixed / luminance
-                basePixels[index] = clampByte(r * scale)
-                basePixels[index + 1] = clampByte(g * scale)
-                basePixels[index + 2] = clampByte(b * scale)
+                // 严格中性：三个通道写同一个值。原画面/贴图里任何色偏在贴图区都被抹平，
+                // 月亮就是一个颜色——不会再出现蓝紫边、黄绿月海。
+                let value = clampByte(mixed)
+                basePixels[index] = value
+                basePixels[index + 1] = value
+                basePixels[index + 2] = value
             }
         }
         return true

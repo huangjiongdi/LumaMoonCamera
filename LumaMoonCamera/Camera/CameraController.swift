@@ -87,9 +87,18 @@ final class CameraController: NSObject, ObservableObject {
     static let realtimeSuperResZoomThreshold: CGFloat = 10
     /// 退出实时超清的倍率：比进入低 3×，避免在阈值上下来回蹭时反复重配会话。
     static let realtimeSuperResExitZoomThreshold: CGFloat = 7
-    static let extremeStabilizationZoomThreshold: CGFloat = 20
-    /// 退出极致防抖的倍率：比进入低 4×，避免 20× 边界反复启停传感器。
-    static let extremeStabilizationReleaseZoomThreshold: CGFloat = 16
+    /// v11.2：防抖从 20× 下探到 5×——用户实测 5× 以上就"太抖"，
+    /// 而 20× 门槛意味着 5×–19× 这一段完全没有传感器补偿，只有硬件 OIS。
+    static let stabilizationZoomThreshold: CGFloat = 5
+    /// 退出防抖的倍率：比进入低 1×，避免 5× 边界反复启停传感器。
+    static let stabilizationReleaseZoomThreshold: CGFloat = 4
+    /// 超级月亮模式例外：三帧本来就要按圆心对齐融合，预览层被反向平移会让帧间位移变大、
+    /// 对齐更容易失败，所以月亮只在 20× 以上才开传感器补偿（低于这个倍率月亮还很小）。
+    static let moonStabilizationZoomThreshold: CGFloat = 20
+    static let moonStabilizationReleaseZoomThreshold: CGFloat = 16
+    /// 旧名字保留，供历史代码/测试引用，值等同新的 5× 门槛。
+    static let extremeStabilizationZoomThreshold: CGFloat = 5
+    static let extremeStabilizationReleaseZoomThreshold: CGFloat = 4
     @Published private(set) var realtimeSuperResActive = false
     @Published private(set) var realtimeSuperResNote = ""
 
@@ -490,8 +499,11 @@ final class CameraController: NSObject, ObservableObject {
         // 预览里看到的稳定和成片保持一致。
         if motionStabilizer.isRunning {
             let sample = motionStabilizer.snapshot()
-            options.motionCorrection = sample.offset
-            options.motionRoll = sample.roll
+            // 成片用与预览完全相同的增益：预览里看到多稳，成片就是多稳。
+            let gain = CGFloat(tuning.stabilizationLevel.profile.gain(displayZoom: displayZoom))
+            options.motionCorrection = CGPoint(x: sample.offset.x * gain, y: sample.offset.y * gain)
+            options.motionRoll = Double(sample.roll) * Double(gain)
+            options.stabilizationLevel = tuning.stabilizationLevel
         }
         // 默认单帧：拍照／超级像素／超级微距一律只拍一张，拍完立刻走
         // 「去噪 → 边缘锐化 → AI 超清 → 收尾锐化 → 边缘细节回注」，与 v2.2 行为一致。
@@ -858,18 +870,21 @@ final class CameraController: NSObject, ObservableObject {
             DispatchQueue.main.async { self.refreshMotionStabilization() }
             return
         }
-        // 迟滞 + 拖动中不启动：进 20×、退 16×。CMMotionManager 的启停是几十毫秒级的
-        // 系统调用，原来 20× 边界每蹭一次就开关一遍，画面直接顿住。
-        let gate = motionStabilizer.isRunning
-            ? Self.extremeStabilizationReleaseZoomThreshold
-            : Self.extremeStabilizationZoomThreshold
+        // 迟滞 + 拖动中不启动：普通模式进 5×、退 4×；月亮模式进 20×、退 16×。
+        // CMMotionManager 的启停是几十毫秒级的系统调用，阈值每蹭一次就开关一遍，画面直接顿住。
+        let moonMode = mode == .moon
+        let enter = moonMode ? Self.moonStabilizationZoomThreshold : Self.stabilizationZoomThreshold
+        let exit = moonMode ? Self.moonStabilizationReleaseZoomThreshold : Self.stabilizationReleaseZoomThreshold
+        let gate = motionStabilizer.isRunning ? exit : enter
         let wanted = tuning.extremeStabilizationEnabled
-            && mode != .moon
             && displayZoom >= gate
             && !(isZoomInteracting && !motionStabilizer.isRunning)
+        // 档位参数每次都推一遍：设置里换档后不需要重启传感器，下一帧就换特性。
+        motionStabilizer.apply(tuning.stabilizationLevel.profile)
         if wanted, !motionStabilizer.isRunning {
             motionStabilizer.start()
-            let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            let timer = Timer(timeInterval: 1.0 / tuning.stabilizationLevel.profile.refreshHz,
+                              repeats: true) { [weak self] _ in
                 self?.pushPreviewTransform()
             }
             RunLoop.main.add(timer, forMode: .common)
@@ -887,12 +902,22 @@ final class CameraController: NSObject, ObservableObject {
         guard Thread.isMainThread else { return }
         let stabilising = motionStabilizer.isRunning
         let sample = stabilising ? motionStabilizer.snapshot() : MotionStabilizer.Sample()
-        // 放大越多，同样的角度在画面上偏得越远，抵消量跟着放大，但不超过 1.6 倍。
-        let gain = stabilising ? min(1.6, max(0.2, displayZoom / 20)) : 0
+        // 旧公式是 displayZoom/20 再封 1.6：5× 时增益只有 0.25，几乎等于没补偿——
+        // 这正是用户说的"5× 以上太抖"。现在按档位给的增益曲线走，
+        // 5× 就有 0.35–1.35 的补偿（档位越高越强），200× 封在 0.8–2.6。
+        let profile = tuning.stabilizationLevel.profile
+        let gain = stabilising ? CGFloat(profile.gain(displayZoom: displayZoom)) : 0
+        // 要平移就得先放大出余量：否则反推位移会把画面推出取景框、四周露黑边。
+        // 余量取"本档最大抵消量"，最多 18%（硬顶），倍率越高余量也随之变大。
+        let maxOffset = CGFloat(profile.limit) * gain
+        let room = min(PreviewTransform.motionLimitHardCap, max(0, maxOffset))
+        let steadyScale = currentPreviewScale * (1 + 2 * room)
         previewView?.applyZoomScale(
-            currentPreviewScale,
+            steadyScale,
             motion: CGPoint(x: sample.offset.x * gain, y: sample.offset.y * gain),
-            roll: sample.roll * gain
+            roll: sample.roll * gain,
+            maxScale: PreviewTransform.maxZoomScale * (1 + 2 * room),
+            motionLimit: max(PreviewTransform.motionLimit, room)
         )
     }
 
@@ -1113,8 +1138,27 @@ final class CameraController: NSObject, ObservableObject {
         refreshMotionStabilization()
         guard changed else { return }
         statusMessage = enabled
-            ? "极致防抖已开启：20× 以上按传感器反向抵消手持摇动"
-            : "极致防抖已关闭：回到纯设备防抖"
+            ? "手持防抖已开启：5× 以上按传感器反向抵消手持摇动（档位：\(tuning.stabilizationLevel.title)）"
+            : "手持防抖已关闭：回到纯设备防抖"
+    }
+
+    /// 设置页五档选择：即时生效，不重启传感器、不重配会话。
+    func setStabilizationLevel(_ level: StabilizationLevel) {
+        guard tuning.stabilizationLevel != level else { return }
+        tuning.stabilizationLevel = level
+        persistSettings()
+        motionStabilizer.apply(level.profile)
+        motionTimer?.invalidate()
+        motionTimer = nil
+        if motionStabilizer.isRunning {
+            let timer = Timer(timeInterval: 1.0 / level.profile.refreshHz, repeats: true) { [weak self] _ in
+                self?.pushPreviewTransform()
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            motionTimer = timer
+        }
+        pushPreviewTransform()
+        statusMessage = "防抖已切到「\(level.title)」：\(level.detail)"
     }
 
     func setNonlinearZoom(_ enabled: Bool) {
@@ -1125,9 +1169,10 @@ final class CameraController: NSObject, ObservableObject {
                                                              adaptive: tuning.adaptiveLensEnabled)
         reloadCameraInput(
             startingMessage: stillVirtual ? "正在接入虚拟多摄，重新加载相机…" : "正在切回分段镜头，重新加载相机…",
-            doneMessage: enabled ? "非线性变焦已开启：镜头平滑交接"
-                                : (stillVirtual ? "非线性变焦已关闭：仍由自适应镜头接管"
-                                                : "已关闭非线性变焦：按倍率锁定单镜头")
+            doneMessage: enabled
+                ? "非线性变焦已开启：整机接入虚拟多摄，0.5×–300× 连续推近"
+                : (stillVirtual ? "非线性变焦已关闭：改由自适应镜头按距离直切镜头"
+                                : "已关闭非线性变焦：按倍率锁定单镜头")
         )
     }
 
@@ -1141,9 +1186,12 @@ final class CameraController: NSObject, ObservableObject {
                                                              adaptive: tuning.adaptiveLensEnabled)
         reloadCameraInput(
             startingMessage: stillVirtual ? "正在接入虚拟多摄，重新加载相机…" : "正在切回分段镜头，重新加载相机…",
-            doneMessage: enabled ? "自适应镜头已开启：由系统自动挑选镜头"
-                                : (stillVirtual ? "自适应镜头已关闭：仍保持平滑交接"
-                                                : "已关闭自适应镜头：按倍率锁定单镜头")
+            // 诚实的提示：非线性变焦优先级更高，两个都开时走虚拟多摄，自适应不再按距离直切。
+            doneMessage: enabled
+                ? (stillVirtual ? "自适应镜头已开启，但非线性变焦也在开：实际仍走虚拟多摄连续推近"
+                                : "自适应镜头已开启：按对焦距离直接切换三颗物理镜头")
+                : (stillVirtual ? "自适应镜头已关闭：非线性变焦继续平滑交接"
+                                : "已关闭自适应镜头：按倍率锁定单镜头")
         )
     }
 
@@ -1222,7 +1270,9 @@ final class CameraController: NSObject, ObservableObject {
 
         lockedLens = ZoomLens.lens(forDisplay: requested)
         let extraCrop = VirtualZoomMath.extraCrop(requested: requested, deliveredDisplay: deliveredDisplay)
-        let previewScale = min(PreviewTransform.scaleRange.upperBound, max(1, extraCrop))
+        // 设备因子到顶（display×2 撞上 maxAvailableVideoZoomFactor）之后不能"纹丝不动"：
+        // 差额那一段交给预览层放大继续推近，成片侧同一倍数记在 extraDigitalCrop 里由超分处理。
+        let previewScale = min(PreviewTransform.maxZoomScale, max(1, extraCrop))
         if abs(previewScale - currentPreviewScale) > 0.01 {
             let scale = previewScale
             DispatchQueue.main.async { self.applyPreviewScale(scale) }
@@ -1849,35 +1899,15 @@ extension CameraController {
     /// 每 1.2 秒读一帧预览：找圆盘、算亮面比例与盈亏方向，更新左下角标签。
     /// 全部在 videoQueue 上跑（512 宽的灰度分析，单次几毫秒），主线程只收一个字符串。
     fileprivate func probeMoonPhase(_ buffer: CVPixelBuffer) {
-        let now = CACurrentMediaTime()
-        guard now - lastMoonProbeTime >= 1.2, !moonProbeBusy else { return }
-        lastMoonProbeTime = now
-        moonProbeBusy = true
-        let ci = CIImage(cvPixelBuffer: buffer)
-        let longest = max(1, max(ci.extent.width, ci.extent.height))
-        let scale = 512 / longest
-        let small = ci.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        let frame = moonProbeContext.createCGImage(small, from: small.extent)
-
-        let calendar = MoonPhaseMath.calendarState()
-        var label = "月相 \(calendar.phase.title) · 当日推算 \(Int((calendar.illuminatedFraction * 100).rounded()))%"
-        if let frame,
-           let disc = moonProbe.detectDisc(in: frame),
-           let observation = MoonPhaseDetector.observe(image: frame, disc: disc),
-           observation.confidence >= MoonPhaseDetector.usableConfidence {
-            label = "月相 \(observation.phase.title) · 实拍识别 \(Int((observation.illuminatedFraction * 100).rounded()))%"
-        }
-        moonProbeBusy = false
-        DispatchQueue.main.async {
-            if self.moonPhaseLabel != label { self.moonPhaseLabel = label }
-        }
+        // v11.2：超级月亮一律按圆月出图，不再逐帧读月相。
+        // 识别结果已经不影响任何贴图，留着这每 1.2 秒一次的 512 宽灰度分析
+        // 只会和变焦写入、实时超分抢算力（拖动时的顿挫就是这么来的）。
+        _ = buffer
     }
 
-    /// 进入月亮模式时先把标签刷成当天月相，别等第一帧。
+    /// v11.2：月相标签已从取景框移除（用户要求不要图标、一律圆月），这里只负责清空。
     func refreshMoonPhaseLabelNow() {
-        let calendar = MoonPhaseMath.calendarState()
-        let label = "月相 \(calendar.phase.title) · 当日推算 \(Int((calendar.illuminatedFraction * 100).rounded()))%"
-        if moonPhaseLabel != label { moonPhaseLabel = label }
+        if !moonPhaseLabel.isEmpty { moonPhaseLabel = "" }
     }
 }
 

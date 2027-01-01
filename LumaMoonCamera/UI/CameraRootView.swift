@@ -209,24 +209,15 @@ struct CameraRootView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
 
             if camera.mode == .moon {
-                Text("5×–200× 长焦裁切 · 3 帧按圆形光源圆心对齐 · 月面纹理来自内置贴图合成")
+                Text("5×–200× 长焦裁切 · 3 帧按圆形光源圆心对齐 · 满月贴图 + 环形山锐化")
                     .font(.caption)
                     .padding(7)
                     .background(.black.opacity(0.55), in: Capsule())
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .padding(.top, 14)
                     .allowsHitTesting(false)
-                // 左下角常驻月相标签：实拍识别优先，识别不可信时显示当日推算。
-                Text(camera.moonPhaseLabel.isEmpty ? "月相 识别中…" : camera.moonPhaseLabel)
-                    .font(.caption.weight(.semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(Color.yellow)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(.black.opacity(0.62), in: Capsule())
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                    .padding(10)
-                    .allowsHitTesting(false)
+                // v11.2：左下角月相标签已移除（用户要求不识别月亮、一律圆月），
+                // 取景框只留顶部那行能力说明，不再压任何文字到画面左下角。
             }
             // 30× 以上才出现的实时超清望远胶囊：点一下就能开关。
             if camera.mode != .moon, camera.displayZoom >= CameraController.realtimeSuperResZoomThreshold {
@@ -410,14 +401,12 @@ struct CameraRootView: View {
             .frame(maxWidth: .infinity)
 
             Button { showSettings = true } label: {
-                VStack(spacing: 3) {
-                    Image(systemName: "brain.head.profile")
-                    Text(camera.selectedModel.displayName)
-                        .font(.system(size: 8))
-                        .lineLimit(1)
-                }
-                .foregroundStyle(.yellow)
-                .frame(width: 70)
+                // v11.2：去掉右下角的模型图标（用户明确不要那个图标），只留模型名文字。
+                Text(camera.selectedModel.displayName)
+                    .font(.system(size: 8))
+                    .lineLimit(1)
+                    .foregroundStyle(.yellow)
+                    .frame(width: 70)
             }
             .frame(maxWidth: .infinity)
         }

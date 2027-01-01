@@ -31,16 +31,33 @@ final class MotionStabilizer {
     private var filtered = Sample()
     private(set) var sample = Sample()
 
-    /// 单帧最大抵消幅度：超过画面 6% 就不是防抖，是把画面拖走。
-    private let limit: CGFloat = 0.06
-    private let smoothing: CGFloat = 0.30
-    private let follow: CGFloat = 0.035
+    /// 当前档位参数。由 `apply(_:)` 从设置写入；motion 队列每帧读一次，
+    /// 用锁保护——这是"五档不是摆设"的唯一来源：档位变，这里三个数就变。
+    private var profile: StabilizationLevel.Profile = StabilizationLevel.normal.profile
+    private let profileLock = NSLock()
 
     var isRunning: Bool { manager.isDeviceMotionActive }
 
+    /// 换档：不重启 CMMotionManager，只改滤波系数与上限，切换在下一帧生效。
+    func apply(_ profile: StabilizationLevel.Profile) {
+        profileLock.lock()
+        self.profile = profile
+        profileLock.unlock()
+        if manager.isDeviceMotionActive {
+            manager.deviceMotionUpdateInterval = 1.0 / profile.refreshHz
+        }
+    }
+
+    private var currentProfile: StabilizationLevel.Profile {
+        profileLock.lock()
+        defer { profileLock.unlock() }
+        return profile
+    }
+
     func start() {
         guard manager.isDeviceMotionAvailable, !manager.isDeviceMotionActive else { return }
-        manager.deviceMotionUpdateInterval = 1.0 / 60.0
+        let profile = currentProfile
+        manager.deviceMotionUpdateInterval = 1.0 / profile.refreshHz
         reference = nil
         filtered = .zero
         sample = .zero
@@ -70,19 +87,31 @@ final class MotionStabilizer {
         let yaw = 2 * rel.z
         let pitch = 2 * rel.x
 
+        let profile = currentProfile
+        let smoothing = CGFloat(profile.smoothing)
         let target = CGPoint(x: CGFloat(-yaw), y: CGFloat(pitch))
         filtered.offset.x += (target.x - filtered.offset.x) * smoothing
         filtered.offset.y += (target.y - filtered.offset.y) * smoothing
         filtered.roll += ((CGFloat(yaw) * 0.6 - filtered.roll) * smoothing)
 
-        sample.offset = CGPoint(x: clamp(filtered.offset.x), y: clamp(filtered.offset.y))
-        sample.roll = min(0.03, max(-0.03, filtered.roll * 0.4))
+        let deadband = CGFloat(profile.deadband)
+        sample.offset = CGPoint(x: clamp(filtered.offset.x, profile: profile, deadband: deadband),
+                                y: clamp(filtered.offset.y, profile: profile, deadband: deadband))
+        // 微旋上限跟着档位走：超强档允许更大的滚转补偿，轻微档几乎不转。
+        let rollCap = CGFloat(profile.limit) * 0.5
+        sample.roll = min(rollCap, max(-rollCap, filtered.roll * 0.4))
 
-        // 参考姿态缓慢跟手。
-        self.reference = slerp(reference, now, follow)
+        // 参考姿态缓慢跟手：档位越高跟得越慢，慢性构图平移不被吃掉。
+        self.reference = slerp(reference, now, CGFloat(profile.follow))
     }
 
-    private func clamp(_ value: CGFloat) -> CGFloat { min(limit, max(-limit, value)) }
+    /// 死区 + 单帧上限。死区以下归零，避免亚像素微颤被来回抵消成"呼吸"；
+    /// 上限随档位放大到 11.5%，超过就不是防抖而是把画面拖走。
+    private func clamp(_ value: CGFloat, profile: StabilizationLevel.Profile, deadband: CGFloat) -> CGFloat {
+        if abs(value) < deadband { return 0 }
+        let limit = CGFloat(profile.limit)
+        return min(limit, max(-limit, value))
+    }
 
     private func inverse(_ q: CMQuaternion) -> CMQuaternion {
         CMQuaternion(x: -q.x, y: -q.y, z: -q.z, w: q.w)

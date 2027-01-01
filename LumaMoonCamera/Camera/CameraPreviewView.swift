@@ -14,11 +14,28 @@ enum PreviewTransform {
     static let rollLimit: CGFloat = 0.03
     /// 预览层视觉放大的上下限。
     static let scaleRange: ClosedRange<CGFloat> = 1...2
+    /// 数字变焦在预览层的放大上限。`scaleRange` 只约束防抖的抖动量，
+    /// 变焦这一路必须能跟着显示倍率一直推下去（v11.2 放开到 8×）。
+    static let maxZoomScale: CGFloat = 8
 
-    static func make(scale: CGFloat, motion: CGPoint, roll: CGFloat, size: CGSize) -> CGAffineTransform {
-        let clampedScale = min(scaleRange.upperBound, max(scaleRange.lowerBound, scale))
-        let mx = min(motionLimit, max(-motionLimit, motion.x))
-        let my = min(motionLimit, max(-motionLimit, motion.y))
+    /// 位移上限的硬顶：再大就不是防抖而是把画面拖出取景框。
+    static let motionLimitHardCap: CGFloat = 0.18
+
+    /// - Parameters:
+    ///   - maxScale: 本帧允许的最大视觉放大。数字变焦这一路要能一直推下去（默认 2 是防抖上限），
+    ///     所以调用方按需传 `maxZoomScale`。v11.1 忘了穿这个参数，导致预览层最多只放大 2×，
+    ///     高倍变焦在"设备因子触顶"之后画面纹丝不动——用户说的"开关像没开一样"也有这一份。
+    ///   - motionLimit: 本帧允许的反向位移上限（随防抖档位放大，硬顶 18%）。
+    static func make(scale: CGFloat,
+                     motion: CGPoint,
+                     roll: CGFloat,
+                     size: CGSize,
+                     maxScale: CGFloat = scaleRange.upperBound,
+                     motionLimit: CGFloat = motionLimitHardCap) -> CGAffineTransform {
+        let clampedScale = min(maxScale, max(scaleRange.lowerBound, scale))
+        let limit = min(motionLimitHardCap, max(0, motionLimit))
+        let mx = min(limit, max(-limit, motion.x))
+        let my = min(limit, max(-limit, motion.y))
         let r = min(rollLimit, max(-rollLimit, roll))
         var transform = CGAffineTransform(scaleX: clampedScale, y: clampedScale)
         if abs(r) > 0.0002 { transform = transform.rotated(by: r) }
@@ -108,9 +125,12 @@ final class PreviewUIView: UIView {
     ///   - scale: 数字变焦放大倍数。
     ///   - motion: 极致防抖的反向偏移（归一化到取景框宽高）。
     ///   - roll: 反向微旋角（弧度）。
-    func applyZoomScale(_ scale: CGFloat, motion: CGPoint = .zero, roll: CGFloat = 0) {
-        let clamped = min(PreviewTransform.scaleRange.upperBound,
-                          max(PreviewTransform.scaleRange.lowerBound, scale))
+    func applyZoomScale(_ scale: CGFloat,
+                        motion: CGPoint = .zero,
+                        roll: CGFloat = 0,
+                        maxScale: CGFloat = PreviewTransform.maxZoomScale,
+                        motionLimit: CGFloat = PreviewTransform.motionLimitHardCap) {
+        let clamped = min(maxScale, max(PreviewTransform.scaleRange.lowerBound, scale))
         let moved = abs(clamped - appliedPreviewScale) > 0.0005
             || abs(motion.x - appliedMotion.x) > 0.0005
             || abs(motion.y - appliedMotion.y) > 0.0005
@@ -120,7 +140,8 @@ final class PreviewUIView: UIView {
         appliedMotion = motion
         appliedRoll = roll
         guard bounds.size.width > 0, bounds.size.height > 0 else { return }
-        let transform = PreviewTransform.make(scale: clamped, motion: motion, roll: roll, size: bounds.size)
+        let transform = PreviewTransform.make(scale: clamped, motion: motion, roll: roll, size: bounds.size,
+                                             maxScale: maxScale, motionLimit: motionLimit)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         previewLayer.setAffineTransform(transform)

@@ -7,6 +7,12 @@ struct CameraSettingsView: View {
     @State private var backupCount = 0
     @State private var backupBytes = 0
 
+    /// 当前档位的一句话说明（档位换了这里就换，不是固定文案）。
+    private var currentStabilizationDetail: String {
+        let level = camera.tuning.stabilizationLevel
+        return "当前：\(level.title)，\(level.detail)。"
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -124,7 +130,7 @@ struct CameraSettingsView: View {
                         get: { camera.tuning.nonlinearZoomEnabled },
                         set: { camera.setNonlinearZoom($0) }
                     ))
-                    Text("关闭（默认）：0.5–0.9× 只锁超广角、1–4.9× 只锁主摄、5–300× 只锁长焦，跨段直接换镜头，切换是一下。打开：整台相机改接虚拟多摄像（三摄／双宽），从 0.5× 推到 300× 是连续的，跨镜头没有跳变。每次开或关都会重启会话并重新加载相机设备，画面会黑一下再回来。")
+                    Text("关闭（默认）：0.5–0.9× 只锁超广角、1–4.9× 只锁主摄、5–300× 只锁长焦，跨段直接换镜头，切换是一下。打开：整台相机改接虚拟多摄像（三摄／双宽），从 0.5× 推到 300× 是连续的，跨镜头没有跳变；只要这个开关打开就一定走虚拟多摄，不管自适应镜头是不是也开着（v11.2 回退到 v10.1 的行为，之前两个都开时它会悄悄失效，看起来就像没开）。每次开或关都会重启会话并重新加载相机设备，画面会黑一下再回来。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -132,28 +138,22 @@ struct CameraSettingsView: View {
                         get: { camera.tuning.adaptiveLensEnabled },
                         set: { camera.setAdaptiveLens($0) }
                     ))
-                    Text("关闭（默认）：镜头只由倍率决定，不看距离。打开后按真实对焦距离分三档：贴得很近时 0.5–300× 全用超广角（长焦这个距离合不上焦）；常规距离 0.5–0.9× 超广角、1–300× 主摄；距离很远时 0.5–0.9× 长焦、1–4.9× 主摄、5–300× 长焦。可以和上面的非线性变焦一起开：两个都开就是又按距离挑镜头、交接又丝滑；只开自适应不开非线性，换镜头是直接切。切换开关会重新加载相机会话（约一秒，画面黑一下），不需要退出 App。")
+                    Text("关闭（默认）：镜头只由倍率决定，不看距离。打开后按对焦距离分三档直接切换三颗物理镜头：贴得很近时 1× 以上改用主摄（长焦这个距离合不上焦）；常规距离 0.5–0.9× 超广角、1× 以上主摄、5× 起长焦；距离很远时 0.65–0.9× 直接上长焦。这是直接切镜头，切的那一下有生硬感，取景框会盖一层 120ms 黑遮罩把丢的两帧挡住。注意：这个开关只在非线性变焦关着时才决定镜头；两个都开时以非线性变焦优先，整机走虚拟多摄连续推近，自适应不生效（非线性变焦优先是 v11.2 按你的要求回的 v10.1 行为）。切换开关会重新加载相机会话（约一秒，画面黑一下），不需要退出 App。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                Section("月相与月面纹理") {
-                    Picker("月面形状以谁为准", selection: $camera.tuning.moonPhasePriority) {
-                        ForEach(MoonPhasePriority.allCases, id: \.self) { priority in
-                            Text(priority.title).tag(priority)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    Text("优先实际拍摄（默认）：先读实拍里那颗圆形光源的亮面比例与盈亏方向，置信度够就用它，不够才退回当天月相。优先当日月相：一律按天文计算（朔望月 29.53 天）定形状，适合拍路灯、室内圆灯这类并非月亮的圆形光源。无论哪种，成片都是内置月面贴图按该相位用几何明暗界线合成，是模拟效果，不是传感器记录的真实环形山。")
+                Section("月面纹理（v11.2 起固定满月）") {
+                    Text("超级月亮不再识别月相：无论对着真月亮、路灯还是室内圆灯，成片一律是一整轮满月——内置满月贴图按圆形光源的圆心与半径贴满整盘，再跑一遍环形山锐化与 AI 超清。拟合不到清晰圆边时（云遮、过曝、手抖糊成团）就按整幅画面贴一轮满月，不会退回原图交差。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("月亮模式左下角会常驻一个月相标签：实拍识别成功写「实拍识别」，失败或过曝写「当日推算」。v11.1 起识别改用明暗界线最小二乘拟合（逐行找亮暗分界再拟余弦曲线），不再数亮像素，月海暗斑和边缘过曝不会再把相位读偏。")
+                    Text("颜色统一：月盘按中性灰白重写（RGB 三个通道同一个值），传感器白平衡留在暗部的蓝紫边、月海的黄绿色块全部抹掉，整轮月亮只有一个颜色。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("月相库覆盖 0–360° 全相位：内置满月母版 + 连续几何界线合成，任意日期、任意拍到的亮面比例都能对上精确相位，不存在缺档；成片后再叠一次环形山锐化，让月海与环形山的层次看得出来。")
+                    Text("环形山：贴图后先做两级 unsharp（大半径立月海边界、小半径立环形山壁）再加对比 1.14，然后交给超分模型放大。贴图是模拟纹理，不是传感器记录的真实环形山，EXIF 里照实标了 library-phase。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -207,13 +207,30 @@ struct CameraSettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                Section("极致防抖（传感器反向抵消）") {
-                    Toggle("极致防抖 · 20× 以上抵消手持摇动",
+                Section("手持防抖（5× 以上 · 五档）") {
+                    Toggle("5× 以上抵消手持摇动",
                            isOn: $camera.tuning.extremeStabilizationEnabled)
                         .onChange(of: camera.tuning.extremeStabilizationEnabled) { _ in
                             camera.setExtremeStabilization(camera.tuning.extremeStabilizationEnabled)
                         }
-                    Text("打开后，20× 以上会以每秒 60 次读取手机姿态传感器，实时算出这一瞬间手持摇动了多少，再给一个等量相反的平移和微旋把它抵消：取景框里先反向对齐再显示，成片再按快门瞬间的残余量补一次，所以看到的就是稳的。画面允许慢一点（处理上限 2 秒），换的是极致稳定。关掉就完全不读传感器、单帧快出。")
+                    Picker("防抖强度", selection: Binding(
+                        get: { camera.tuning.stabilizationLevel },
+                        set: { camera.setStabilizationLevel($0) }
+                    )) {
+                        ForEach(StabilizationLevel.allCases) { level in
+                            Text(level.title).tag(level)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    Text(currentStabilizationDetail)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("五档改的是同一套真实参数：姿态低通系数（0.22→0.58，越大抵得越及时）、单帧抵消上限（3%→11.5% 画面）、构图跟手速度（0.050→0.018，越小越锁构图）、亚像素死区（0.0016→0.0002，越小越敢动）、补偿增益（5× 时 0.35→1.35，200× 封 0.8→2.6）、补偿刷新率（30→60Hz）。换档立刻生效，不重启传感器、不黑屏。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("预览与成片用同一个增益：取景框里看到多稳，成片就是多稳。超级月亮模式例外——它要连拍三帧按圆心对齐，预览层被反向平移会让帧间位移变大，所以月亮只在 20× 以上才开传感器补偿。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
