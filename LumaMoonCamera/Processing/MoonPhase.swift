@@ -233,14 +233,80 @@ enum MoonPhaseDetector {
             }
         }
         guard litCount > 0 else { return nil }
-        let fraction = min(1, Double(litCount) / Double(inside))
+        let countedFraction = min(1, Double(litCount) / Double(inside))
         let litCenterX = litXSum / Double(litCount)
         let normalisedShift = (litCenterX - Double(center.x)) / Double(radius)
 
-        let waxing: Bool
+        // v11.1：明暗界线拟合。
+        //
+        // 上版只数亮像素、再看亮面重心偏左还是偏右，遇到月海暗斑、边缘过曝、
+        // 薄云都会把比例读偏。真实月相的亮暗分界是一条余弦曲线
+        // x = cosθ·√(1-dy²)，所以逐行找"亮→暗"的最大梯度点，
+        // 再用最小二乘拟出 cosθ，比数像素准得多，残差还能直接当置信度。
+        var samples: [(s: Double, x: Double)] = []
+        let gradientFloor = max(6, (high - low) * 0.10)
+        for y in 1..<(size - 1) {
+            let dy = (Double(y) + 0.5 - Double(center.y)) / Double(radius)
+            guard abs(dy) < 0.94 else { continue }
+            let half = Double(radius) * (1 - dy * dy).squareRoot()
+            let xStart = Int((Double(center.x) - half).rounded())
+            let xEnd = Int((Double(center.x) + half).rounded())
+            guard xEnd - xStart > 4 else { continue }
+            var bestGradient = 0.0
+            var bestX = -1
+            for x in (xStart + 1)..<xEnd {
+                let gradient = Double(values[y * size + x]) - Double(values[y * size + x - 1])
+                if gradient < bestGradient {
+                    bestGradient = gradient
+                    bestX = x
+                }
+            }
+            guard bestX > 0, -bestGradient >= gradientFloor else { continue }
+            samples.append((s: (1 - dy * dy).squareRoot(),
+                            x: (Double(bestX) + 0.5 - Double(center.x)) / Double(radius)))
+        }
+
+        // 满月/新月没有可拟合的界线，直接按"整盘发光/几乎不发光"判定，别让标签退化成日历。
+        if countedFraction >= 0.94 {
+            return Observation(phase: .fullMoon, illuminatedFraction: 1, waxing: true, confidence: 0.85)
+        }
+        if countedFraction <= 0.04 {
+            return Observation(phase: .newMoon, illuminatedFraction: 0, waxing: true, confidence: 0.70)
+        }
+
+        var fraction = countedFraction
+        var waxing: Bool
+        if samples.count >= 8 {
+            // A = cosθ; 亮面比例 = (1 - cosθ) / 2
+            let denominator = samples.reduce(0.0) { $0 + $1.s * $1.s }
+            let cosine = denominator > 1e-6
+                ? samples.reduce(0.0) { $0 + $1.x * $1.s } / denominator
+                : 0
+            let clamped = max(-0.999, min(0.999, cosine))
+            let fittedFraction = max(0, min(1, (1 - clamped) / 2))
+            let residual = (samples.reduce(0.0) { partial, sample in
+                let diff = sample.x - clamped * sample.s
+                return partial + diff * diff
+            } / Double(samples.count)).squareRoot()
+            // 界线在左（cosθ<0）说明亮面在右 = 盈。
+            waxing = clamped <= 0
+            // 两套证据一致才给高置信：不一致时折中并降权，绝不硬猜。
+            let agreement = abs(fittedFraction - countedFraction)
+            let fitQuality = max(0, 1 - residual * 2.4)
+            let coverage = min(1, Double(samples.count) / 26)
+            let base = 0.30 + 0.70 * fitQuality * coverage
+            let confidence = agreement <= 0.12 ? min(1, base + 0.15) : base * 0.55
+            if agreement <= 0.12 { fraction = fittedFraction } else { fraction = (fittedFraction + countedFraction) / 2 }
+            return Observation(phase: MoonPhaseMath.phase(illuminatedFraction: fraction, waxing: waxing),
+                               illuminatedFraction: fraction,
+                               waxing: waxing,
+                               confidence: max(0, min(1, confidence)))
+        }
+
+        // 拟合不出界线（满月、新月、或整盘过曝）：退回"亮面占比 + 重心偏心"。
         if abs(normalisedShift) >= 0.06 {
             waxing = normalisedShift > 0
-        } else if fraction >= 0.94 || fraction <= 0.06 {
+        } else if countedFraction >= 0.94 || countedFraction <= 0.06 {
             // 满月、新月没有可用的偏心信息，交给调用方按日历定盈亏方向。
             return nil
         } else {

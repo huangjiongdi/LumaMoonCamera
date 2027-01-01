@@ -110,7 +110,11 @@ final class MoonProcessor {
             }
             let padded = paddedMoonRect(discRect(found), image: fused)
             if let cropped = fused.cropping(to: padded) {
-                return MoonProcessingResult(image: cropped, moonDetected: true, framesFused: fusedCount,
+                // v11.1：月面纹理贴好后单独做一次"环形山锐化"。
+                // 只在圆盘内部提局部对比与大半径低强度 unsharp，边缘不留白圈，
+                // 目的是让环形山与月海的层次真的看得出来，而不是一张奶油盘。
+                let finished = textureKind == "library-phase" ? (sharpenMoonSurface(cropped) ?? cropped) : cropped
+                return MoonProcessingResult(image: finished, moonDetected: true, framesFused: fusedCount,
                                             phase: phase, textureKind: textureKind,
                                             discRegistered: discRegistered,
                                             textureSynthesized: textureKind != "none")
@@ -120,6 +124,21 @@ final class MoonProcessor {
                                     phase: phase, textureKind: textureKind,
                                     discRegistered: discRegistered,
                                     textureSynthesized: textureKind != "none")
+    }
+
+    /// 月面专用锐化：只提局部对比与大半径低强度锐化，不动整体色温，也不做边缘描边。
+    private func sharpenMoonSurface(_ image: CGImage) -> CGImage? {
+        var ci = CIImage(cgImage: image)
+        ci = ci.applyingFilter("CIUnsharpMask", parameters: [
+            kCIInputRadiusKey: 1.8,
+            kCIInputIntensityKey: 0.55
+        ])
+        ci = ci.applyingFilter("CIColorControls", parameters: [
+            kCIInputContrastKey: 1.08,
+            kCIInputSaturationKey: 1.0,
+            kCIInputBrightnessKey: 0.0
+        ])
+        return context.createCGImage(ci, from: ci.extent, format: .RGBA8, colorSpace: colorSpace)
     }
 
     /// 把内置月面贴图按相位贴到圆盘上。裁剪区与程序化路径一致，保证两条路画的是同一块。

@@ -675,9 +675,14 @@ enum CameraZoomMapping {
 
     /// 自适应镜头：按对焦位置分三档决定镜头归属（纯函数，便于核验）。
     ///
-    /// - 近（`focus > 0.72`，贴脸拍）：0.5–300× 全部走超广角，长焦在这个距离合不上焦。
-    /// - 常规（0.30…0.72）：0.5–0.9× 超广角，1–300× 主摄。
-    /// - 远（`focus < 0.30`）：0.5–0.9× 长焦、1–4.9× 主摄、5–300× 长焦。
+    /// v11.0 修掉了一个实测很刺眼的问题：旧矩阵在近距离直接返回超广角，
+    /// 于是 0.5× 到 300× 全长在同一颗超广角上——用户看到的就是「0.5× 没用、1× 变成 0.5 的镜头和倍数」。
+    /// 现在三颗镜头全部正常参与，0.5× 恒是超广角视野、1× 恒是主摄、5× 及以上才谈长焦：
+    ///
+    /// - 0.5–0.6×：恒用超广角（0.5× 是它的光学底座，任何距离都不该被偷换）。
+    /// - 近（`focus > 0.72`，贴脸）：0.65–0.9× 超广角，1× 以上主摄——长焦贴脸合不上焦，交给主摄数字变焦。
+    /// - 常规（0.30…0.72）：0.65–0.9× 超广角，1–4.9× 主摄，5× 以上长焦。
+    /// - 远（`focus < 0.30`）：0.65–0.9× 长焦（远景倾斜），1–4.9× 主摄，5× 以上长焦。
     ///
     /// 缺镜头时不假装有：逐条回退到固定分段。
     static func adaptiveLens(display: CGFloat,
@@ -685,13 +690,24 @@ enum CameraZoomMapping {
                              hasUltraWide: Bool,
                              hasWide: Bool,
                              hasTele: Bool) -> ZoomLens {
-        if focus > 0.72, hasUltraWide { return .ultraWide }
+        if display < 0.65, hasUltraWide { return .ultraWide }
+        if focus > 0.72 {
+            // 近距离：0.5× 以外全部交给主摄，绝不让 1× 及以上落在超广角上。
+            if display < 1, hasUltraWide { return .ultraWide }
+            if hasWide { return .wide }
+            if hasUltraWide { return .ultraWide }
+            return hasTele ? .tele : .wide
+        }
         if focus < 0.30 {
+            // 远景：0.65–0.9× 用长焦（拉近构图），1× 起回到分段。
             if display < 1, hasTele { return .tele }
             if display < telephotoDisplayZoom, hasWide { return .wide }
             if hasTele { return .tele }
+            if hasWide { return .wide }
         }
         if display < 1, hasUltraWide { return .ultraWide }
+        if display < telephotoDisplayZoom, hasWide { return .wide }
+        if hasTele { return .tele }
         if hasWide { return .wide }
         return ZoomLens.lens(forDisplay: display)
     }

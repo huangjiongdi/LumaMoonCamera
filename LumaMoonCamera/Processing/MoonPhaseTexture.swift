@@ -58,8 +58,9 @@ enum MoonPhaseLibrary {
 
 /// 把内置月面纹理按目标相位贴到已经识别出来的圆盘上。
 enum MoonPhaseRenderer {
-    /// 纹理参与混合的默认强度：再高会变成塑料贴纸，再低看不见环形山。
-    static let defaultStrength: Double = 0.82
+    /// 纹理参与混合的默认强度：v11.0 从 0.82 抬到 0.90，
+    /// 配合下面的对比拉伸，环形山才真正看得见（0.82 在手机上还是一张奶油盘）。
+    static let defaultStrength: Double = 0.90
 
     @discardableResult
     static func apply(base: CGContext,
@@ -105,6 +106,10 @@ enum MoonPhaseRenderer {
                 let texIndex = (ty * textureSize + tx) * 4
                 // 贴图是预乘 alpha：圆盘边缘自然变暗，正好当边缘羽化用。
                 let texValue = Double(texturePixels[texIndex]) / 255.0
+                // 对比拉伸：把月面的亮部/月海冬冬拉出层次，环形山的边缘才立得住。
+                // 0.14 以下是月海阴影、0.80 以上是高地亮面，线性压到 0…1 再轻微提亮中间调。
+                let shaped = min(1, max(0, (texValue - 0.14) / 0.66))
+                let relief = pow(shaped, 0.82)
 
                 let index = (y * width + x) * 4
                 let r = Double(basePixels[index])
@@ -114,7 +119,7 @@ enum MoonPhaseRenderer {
                 guard luminance > 2 else { continue }
 
                 let limb = 0.84 + 0.16 * (1 - r2).squareRoot()
-                let target = (52 + 203 * texValue * limb) * (lit ? 1.0 : 0.10)
+                let target = (46 + 209 * relief * limb) * (lit ? 1.0 : 0.10)
                 let alpha = mask * clampedStrength
                 let mixed = luminance * (1 - alpha) + target * alpha
                 let scale = mixed / luminance

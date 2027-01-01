@@ -1080,7 +1080,9 @@ final class AdaptiveLensTests: XCTestCase {
         // 自适应镜头单独打开时不能走虚拟多摄：虚拟相机没法强制指定某一颗物理镜头，
         // 那样"按距离换镜头"根本落不了地，只能挂物理镜头由 adaptiveLens 决定。
         XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: false, adaptive: true))
-        XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: true))
+        // v11.0：两个都开时虚拟多摄退场，交给自适应按距离选物理镜头。
+        // 之前两个都开也挂虚拟多摄，倍率基准一换，0.5× 被顶到 1.0、1× 落到超广角视野。
+        XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: true))
     }
 }
 
@@ -1088,7 +1090,9 @@ final class AdaptiveLensTests: XCTestCase {
 final class ZoomRoutingTests: XCTestCase {
     func testVirtualCameraOnlyForNonlinearZoom() {
         XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: false))
-        XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: true))
+        // v11.0：两个都开时虚拟多摄退场，交给自适应按距离选物理镜头。
+        // 之前两个都开也挂虚拟多摄，倍率基准一换，0.5× 被顶到 1.0、1× 落到超广角视野。
+        XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: true))
         XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: false, adaptive: true),
                        "自适应要按距离强制指定物理镜头，不能用虚拟多摄")
         XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: false, adaptive: false))
@@ -1099,9 +1103,19 @@ final class ZoomRoutingTests: XCTestCase {
                                        hasUltraWide: true, hasWide: true, hasTele: true)
     }
 
-    func testNearSubjectUsesUltraWideAtEveryZoom() {
-        for display in [0.5, 1, 2.5, 30, 300] as [CGFloat] {
-            XCTAssertEqual(lens(display, focus: 0.9), .ultraWide, "\(display)× 贴脸拍必须走超广角")
+    func testNearSubjectKeepsUltraWideBelowOneAndWideAbove() {
+        // v11.0：贴脸拍不再把 1× 及以上全塞进超广角——那正是「1 倍变成 0.5 的镜头」。
+        XCTAssertEqual(lens(0.5, focus: 0.9), .ultraWide, "0.5× 恒是超广角")
+        XCTAssertEqual(lens(0.9, focus: 0.9), .ultraWide)
+        XCTAssertEqual(lens(1.0, focus: 0.9), .wide, "1× 必须是主摄")
+        XCTAssertEqual(lens(2.5, focus: 0.9), .wide)
+        XCTAssertEqual(lens(30, focus: 0.9), .wide, "贴脸时长焦合不上焦，用主摄的数字变焦")
+    }
+
+    func testHalfZoomIsAlwaysUltraWideWhateverTheDistance() {
+        for focus in [0.1, 0.5, 0.9] as [Float] {
+            XCTAssertEqual(lens(0.5, focus: focus), .ultraWide, "0.5× 在任何距离都必须是超广角")
+            XCTAssertEqual(lens(1.0, focus: focus), .wide, "1× 在任何距离都必须是主摄")
         }
     }
 
@@ -1110,7 +1124,9 @@ final class ZoomRoutingTests: XCTestCase {
         XCTAssertEqual(lens(0.9, focus: 0.5), .ultraWide)
         XCTAssertEqual(lens(1.0, focus: 0.5), .wide)
         XCTAssertEqual(lens(4.9, focus: 0.5), .wide)
-        XCTAssertEqual(lens(300, focus: 0.5), .wide, "常规距离不开长焦")
+        XCTAssertEqual(lens(4.9, focus: 0.5), .wide)
+        XCTAssertEqual(lens(5.0, focus: 0.5), .tele, "常规距离 5× 起就该交给长焦")
+        XCTAssertEqual(lens(300, focus: 0.5), .tele)
     }
 
     func testFarSubjectUsesTeleBelowOneAndAboveFive() {
@@ -1308,5 +1324,67 @@ final class MoonPhaseTests: XCTestCase {
     func testBuiltInMoonTextureIsBundled() {
         // 资源缺失时渲染会静默退回程序化纹理，所以这里明确守住"贴图真的打进包里"。
         XCTAssertTrue(MoonPhaseLibrary.isAvailable, "内置月面贴图 moonDisc.png 必须打进 App 包")
+    }
+}
+
+/// v11.1：月相识别改成明暗界线最小二乘拟合后，必须在合成月盘上读得准。
+final class MoonPhaseDetectorTests: XCTestCase {
+    private let side = 320
+    private let radius: CGFloat = 120
+
+    /// 按几何界线画一个合成月盘：圆盘内按 `MoonPhaseMath.isLit` 填亮/暗。
+    private func syntheticMoon(fraction: Double, waxing: Bool) -> CGImage? {
+        let space = CGColorSpaceCreateDeviceRGB()
+        guard let context = CGContext(data: nil, width: side, height: side,
+                                      bitsPerComponent: 8, bytesPerRow: side * 4,
+                                      space: space,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let data = context.data else { return nil }
+        let pixels = data.bindMemory(to: UInt8.self, capacity: side * side * 4)
+        let center = CGPoint(x: CGFloat(side) / 2, y: CGFloat(side) / 2)
+        for y in 0..<side {
+            for x in 0..<side {
+                let dx = (CGFloat(x) + 0.5 - center.x) / radius
+                let dy = (CGFloat(y) + 0.5 - center.y) / radius
+                let index = (y * side + x) * 4
+                guard dx * dx + dy * dy <= 1 else {
+                    pixels[index] = 0; pixels[index + 1] = 0; pixels[index + 2] = 0; pixels[index + 3] = 255
+                    continue
+                }
+                let lit = MoonPhaseMath.isLit(dx: Double(dx), dy: Double(dy),
+                                              illuminatedFraction: fraction, waxing: waxing)
+                let value: UInt8 = lit ? 235 : 18
+                pixels[index] = value
+                pixels[index + 1] = value
+                pixels[index + 2] = value
+                pixels[index + 3] = 255
+            }
+        }
+        return context.makeImage()
+    }
+
+    func testDetectsHalfLitWaxing() throws {
+        let image = try XCTUnwrap(syntheticMoon(fraction: 0.5, waxing: true))
+        let disc = MoonDisc(center: CGPoint(x: CGFloat(side) / 2, y: CGFloat(side) / 2), radius: radius, area: 0)
+        let observation = try XCTUnwrap(MoonPhaseDetector.observe(image: image, disc: disc))
+        XCTAssertEqual(observation.illuminatedFraction, 0.5, accuracy: 0.10)
+        XCTAssertTrue(observation.waxing, "亮面在右是盈")
+        XCTAssertGreaterThanOrEqual(observation.confidence, MoonPhaseDetector.usableConfidence)
+    }
+
+    func testDetectsCrescentWaning() throws {
+        let image = try XCTUnwrap(syntheticMoon(fraction: 0.24, waxing: false))
+        let disc = MoonDisc(center: CGPoint(x: CGFloat(side) / 2, y: CGFloat(side) / 2), radius: radius, area: 0)
+        let observation = try XCTUnwrap(MoonPhaseDetector.observe(image: image, disc: disc))
+        XCTAssertEqual(observation.illuminatedFraction, 0.24, accuracy: 0.10)
+        XCTAssertFalse(observation.waxing, "亮面在左是亏")
+    }
+
+    func testGibbousReadsAboveHalf() throws {
+        let image = try XCTUnwrap(syntheticMoon(fraction: 0.78, waxing: true))
+        let disc = MoonDisc(center: CGPoint(x: CGFloat(side) / 2, y: CGFloat(side) / 2), radius: radius, area: 0)
+        let observation = try XCTUnwrap(MoonPhaseDetector.observe(image: image, disc: disc))
+        XCTAssertEqual(observation.illuminatedFraction, 0.78, accuracy: 0.12)
+        XCTAssertTrue(observation.waxing)
     }
 }

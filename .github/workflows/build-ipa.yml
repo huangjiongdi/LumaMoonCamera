@@ -245,21 +245,21 @@ jobs:
           FILES=(artifacts/LumaMoonCamera-iPhone16ProMax.ipa artifacts/SHA256SUMS.txt artifacts/model-report.json)
           # 先建空的 release，再逐个 --clobber 上传：以前把三个文件和 create 放一起，
           # 大文件上传中途重试会撞 "ReleaseAsset.name already exists"（422）直接判负。
-          if ! gh release view v11.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create v11.0 \
+          if ! gh release view v11.1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create v11.1 \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
-              --title 'Luma Moon Camera v11.0' \
-              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v11.0 rebuilds the moon mode around a real phase library and smooths the zoom. Zoom is now fluid: while dragging, the camera no longer swaps the capture input at all, it rides the lens that is already running and only lands on the target lens when the finger lifts, so the video feed is never interrupted; the interpolation constant is tightened to 55ms so the motion tracks the finger at 30 to 60 fps. The 0.5x bug is fixed: the virtual multi camera bottoms out at 1x, so 0.5 to 0.99 is now routed to the physical ultra wide again, and 1x to 300x uses the virtual camera only above 0.985. The moon mode now carries a bundled full moon texture and synthesises any phase at render time from the real illuminated fraction and the terminator geometry, so every phase from new moon to full moon is covered exactly. A phase detector reads the round light source in the preview every 1.2 seconds, measures the lit area and which side it leans to, and writes the phase name in the bottom left of the viewfinder; when confidence is low or the disc is blown out it falls back to the astronomical calculation for the day. A new setting decides priority, prefer the captured shape (default) or prefer the calendar phase. The output is labelled in EXIF as library phase synthesis, not sensor detail.'
+              --title 'Luma Moon Camera v11.1' \
+              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v11.1 fixes the three things reported on v10.1. Zoom stutter: while the finger is dragging the virtual camera path now writes videoZoomFactor directly every tick instead of calling ramp every frame. The old loop could never finish a ramp because the target changed each frame, so the picture lagged behind the finger and then snapped forward on release. Realtime super resolution and the sensor stabilisation now use hysteresis, 10x in and 7x out, 20x in and 16x out, and neither is switched on while a zoom drag is in progress, so brushing past a threshold no longer rebuilds the session or stops and starts the motion manager mid gesture. Lens routing: with non linear zoom and adaptive lens both on the virtual camera is no longer mounted, the adaptive path drives the three physical lenses directly, and the adaptive matrix was rewritten so 0.5x is always the ultra wide, 1x is always the wide and only 5x and above can pick the telephoto. The old near subject rule sent everything from 0.5x to 300x to the ultra wide, which is exactly why 0.5x did nothing and 1x looked like the 0.5 lens. Switching inputs now triggers a 120ms fade over the viewfinder so the one missing frame is hidden instead of looking like a stutter. Moon: the phase detector now fits the terminator line by least squares instead of counting bright pixels, which is a deterministic geometric fit rather than a trained network, so it is fast, explainable and does not need a data set. The crater texture mixing went from 0.82 to 0.90 with a contrast stretch, and a dedicated moon surface sharpen runs on the finished frame, so the maria and craters read on screen. The library covers the whole 0 to 360 degree phase range: the base full moon texture plus a continuous geometric terminator means every date and every observed shape maps to an exact phase, with the priority switch deciding whether the captured shape or the calendar phase wins.'
           fi
           for file in "${FILES[@]}"; do
             for attempt in 1 2 3 4; do
-              if gh release upload v11.0 "$file" --repo "$GITHUB_REPOSITORY" --clobber; then
+              if gh release upload v11.1 "$file" --repo "$GITHUB_REPOSITORY" --clobber; then
                 break
               fi
               echo "upload retry $attempt for $file"
               sleep 10
             done
           done
-          gh release view v11.0 --repo "$GITHUB_REPOSITORY" --json url,assets
+          gh release view v11.1 --repo "$GITHUB_REPOSITORY" --json url,assets
 

@@ -85,7 +85,11 @@ final class CameraController: NSObject, ObservableObject {
     private var realtimeActiveFlag = false
     /// 30× 门槛：低于它不接实时超清，省电也省热。
     static let realtimeSuperResZoomThreshold: CGFloat = 10
+    /// 退出实时超清的倍率：比进入低 3×，避免在阈值上下来回蹭时反复重配会话。
+    static let realtimeSuperResExitZoomThreshold: CGFloat = 7
     static let extremeStabilizationZoomThreshold: CGFloat = 20
+    /// 退出极致防抖的倍率：比进入低 4×，避免 20× 边界反复启停传感器。
+    static let extremeStabilizationReleaseZoomThreshold: CGFloat = 16
     @Published private(set) var realtimeSuperResActive = false
     @Published private(set) var realtimeSuperResNote = ""
 
@@ -854,9 +858,15 @@ final class CameraController: NSObject, ObservableObject {
             DispatchQueue.main.async { self.refreshMotionStabilization() }
             return
         }
+        // 迟滞 + 拖动中不启动：进 20×、退 16×。CMMotionManager 的启停是几十毫秒级的
+        // 系统调用，原来 20× 边界每蹭一次就开关一遍，画面直接顿住。
+        let gate = motionStabilizer.isRunning
+            ? Self.extremeStabilizationReleaseZoomThreshold
+            : Self.extremeStabilizationZoomThreshold
         let wanted = tuning.extremeStabilizationEnabled
             && mode != .moon
-            && displayZoom >= Self.extremeStabilizationZoomThreshold
+            && displayZoom >= gate
+            && !(isZoomInteracting && !motionStabilizer.isRunning)
         if wanted, !motionStabilizer.isRunning {
             motionStabilizer.start()
             let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
@@ -894,11 +904,18 @@ final class CameraController: NSObject, ObservableObject {
             DispatchQueue.main.async { self.updateRealtimeSuperResIfNeeded() }
             return
         }
+        // 迟滞：进 10×、退 7×。原来进出同一个阈值，手指在 10× 上下来回蹭就会
+        // 反复增删视频输出、反复重配会话，观感是明显的「抽一下」。
+        let gate = realtimeSuperResActive
+            ? Self.realtimeSuperResExitZoomThreshold
+            : Self.realtimeSuperResZoomThreshold
+        // 拖动过程中不新开实时超清：一次重配就是一次可见的卡顿，等松手再判定。
         let wants = tuning.realtimeSuperResEnabled
             && mode != .moon
-            && displayZoom >= Self.realtimeSuperResZoomThreshold
+            && displayZoom >= gate
             && isSessionRunning
             && !isCapturing
+            && !(isZoomInteracting && !realtimeSuperResActive)
         guard wants != realtimeSuperResActive else {
             if !wants { realtimeSuperResNote = "" }
             return
@@ -1198,10 +1215,10 @@ final class CameraController: NSObject, ObservableObject {
         let stepping = zoomTicker != nil
         let distance = abs(device.videoZoomFactor - applied)
         let jump = distance > max(0.75, applied * 0.08)
-        // 虚拟多摄交给设备自己 ramp：系统按 60fps 视频流插值，并在 constituent 交接点做
-        // 无黑帧的交叉，比每帧直写 videoZoomFactor 顺得多（直写会在交接点卡一两帧）。
-        // 目标每帧都在变，所以不 cancel 旧 ramp——再次调用 ramp 会从当前位置续上新目标。
-        applyNativeZoom(applied, on: device, smooth: stepping || jump, useDeviceMaximum: true)
+        // 拖动中**直写** videoZoomFactor：ticker 每帧只推进一点，直写与预览帧严格对齐。
+        // v10.x 每帧都调 ramp，ramp 永远追不上每帧变一次的目标，手指和画面之间攒下滞后，
+        // 松手时再猛追一下——用户说的「一卡一抽」就是这条链。只有点刻度/大跳变才走 ramp。
+        applyNativeZoom(applied, on: device, smooth: !stepping && jump, useDeviceMaximum: true)
 
         lockedLens = ZoomLens.lens(forDisplay: requested)
         let extraCrop = VirtualZoomMath.extraCrop(requested: requested, deliveredDisplay: deliveredDisplay)
@@ -1280,6 +1297,10 @@ final class CameraController: NSObject, ObservableObject {
 
     /// 上一次真正换 input 的时刻。
     private var lastLensSwitchAt: CFTimeInterval = 0
+    /// 换 input 的脉冲：自适应镜头单独打开时是"直接换镜头"，物理上必然有一帧断流。
+    /// 界面收到这个计数就在取景框上做一次 60ms 的淡入淡出，把断流藏起来，
+    /// 比硬切干净得多，也不会像接虚拟多摄那样带来倍率基准错位。
+    @Published private(set) var lensSwitchToken = 0
     /// 正在"想要"的那颗镜头，以及它已经坚持了多久。
     private var candidateLens: ZoomLens?
     private var candidateSince: CFTimeInterval = 0
@@ -1344,7 +1365,11 @@ final class CameraController: NSObject, ObservableObject {
             connection.videoRotationAngle = 90
         }
         // 换上另一颗镜头后预览层会按新设备的画幅重排，必须复位几何再重放当前变换。
-        DispatchQueue.main.async { self.previewView?.resetPreviewGeometry() }
+        DispatchQueue.main.async {
+            self.previewView?.resetPreviewGeometry()
+            // 断流遮挡：自适应镜头直接换 input 时物理上一定丢一两帧，界面借这个计数做 60ms 淡入淡出。
+            self.lensSwitchToken &+= 1
+        }
         return true
     }
 
