@@ -68,6 +68,15 @@ enum GalleryPipeline {
                     effort: ProcessingEffort.make(tuning: tuning, displayZoom: 1)
                 ) { value in progress(0.05 + value * 0.85) }
             }
+        case .night:
+            working = try nightEnhance(cg, strength: strength(of: option), context: context)
+            progress(0.9)
+        case .glare:
+            working = try suppressGlare(cg, strength: strength(of: option), context: context)
+            progress(0.9)
+        case .ghost:
+            working = try suppressGhost(cg, strength: strength(of: option), context: context)
+            progress(0.9)
         case .macro:
             if let option, let definition = SuperResolutionModelDefinition.all.first(where: { $0.baseID == option.id }) {
                 let engine = SuperResolutionEngine()
@@ -94,6 +103,116 @@ enum GalleryPipeline {
         )
         progress(1)
         return url
+    }
+
+    /// 新三档只有强度档位，没选就按标准档（4/10）。
+    private static func strength(of option: GalleryOption?) -> Double {
+        Double(option?.detail ?? 4) / 10.0
+    }
+
+    /// 夜景增强：先把暗部提亮、压噪，再给一点局部细节，最后轻收对比。
+    /// 顺序很关键——先降噪再提亮，否则会把噪点一起拉亮；提亮之后才做细节，避免把颗粒当纹理放大。
+    private static func nightEnhance(_ image: CGImage, strength s: Double, context: CIContext) throws -> CGImage {
+        let source = CIImage(cgImage: image)
+        let denoised = CIFilter(name: "CINoiseReduction", parameters: [
+            kCIInputImageKey: source,
+            "inputNoiseLevel": 0.02 + 0.045 * s,
+            "inputSharpness": 0.38
+        ])?.outputImage ?? source
+        let lifted = CIFilter(name: "CIHighlightShadowAdjust", parameters: [
+            kCIInputImageKey: denoised,
+            "inputShadowAmount": 0.34 + 0.56 * s,
+            "inputHighlightAmount": 0.92,
+            "inputRadius": 3.0
+        ])?.outputImage ?? denoised
+        let exposed = CIFilter(name: "CIExposureAdjust", parameters: [
+            kCIInputImageKey: lifted,
+            kCIInputEVKey: 0.12 + 0.2 * s
+        ])?.outputImage ?? lifted
+        let detailed = CIFilter(name: "CIUnsharpMask", parameters: [
+            kCIInputImageKey: exposed,
+            kCIInputRadiusKey: 1.7,
+            kCIInputIntensityKey: 0.14 + 0.1 * s
+        ])?.outputImage ?? exposed
+        let tuned = CIFilter(name: "CIColorControls", parameters: [
+            kCIInputImageKey: detailed,
+            kCIInputContrastKey: 1.02 + 0.03 * s,
+            kCIInputSaturationKey: 1.03
+        ])?.outputImage ?? detailed
+        guard let output = context.createCGImage(tuned, from: source.extent) else {
+            throw ProcessingError.encodingFailed
+        }
+        return output
+    }
+
+    /// 消除眩光：先按亮度找出镜面高光区域，只在高光区域压亮度、去雾、收边，
+    /// 高光以外的真实纹理原样保留（和"消除反光"同一套思路，但目标是成片里的光斑/蒙雾）。
+    private static func suppressGlare(_ image: CGImage, strength s: Double, context: CIContext) throws -> CGImage {
+        let source = CIImage(cgImage: image)
+        let extent = source.extent
+        let tamed = CIFilter(name: "CIHighlightShadowAdjust", parameters: [
+            kCIInputImageKey: source,
+            "inputHighlightAmount": 1.0 - 0.85 * s,
+            "inputShadowAmount": 0.05 * s,
+            "inputRadius": 4.0
+        ])?.outputImage ?? source
+        let dehazed = CIFilter(name: "CIColorControls", parameters: [
+            kCIInputImageKey: tamed,
+            kCIInputContrastKey: 1.0 + 0.1 * s,
+            kCIInputSaturationKey: 1.0 - 0.18 * s
+        ])?.outputImage ?? tamed
+        // 高光掩膜：亮度做阈值后取最大通道当灰度，越亮越白。
+        let mask = source
+            .applyingFilter("CIColorControls", parameters: [
+                kCIInputBrightnessKey: -0.42,
+                kCIInputContrastKey: 2.6 + 2.0 * s
+            ])
+            .applyingFilter("CIMaximumComponent")
+            .cropped(to: extent)
+        let blended = dehazed.applyingFilter("CIBlendWithMask", parameters: [
+            kCIInputBackgroundImageKey: source,
+            kCIInputMaskImageKey: mask
+        ])
+        guard let output = context.createCGImage(blended.cropped(to: extent), from: extent) else {
+            throw ProcessingError.encodingFailed
+        }
+        return output
+    }
+
+    /// 消除鬼影：鬼影是镜片内部反射形成的低对比重复轮廓，特征是"暗部里一块略亮的同形影子"。
+    /// 先做边缘保留的弱化把这种低对比重复结构压平，再抬一点黑位、收一点对比，
+    /// 让残影融进背景；不做生成式补全，免得凭空造出不存在的纹理。
+    private static func suppressGhost(_ image: CGImage, strength s: Double, context: CIContext) throws -> CGImage {
+        let source = CIImage(cgImage: image)
+        let extent = source.extent
+        let smoothed = source
+            .applyingFilter("CIMedianFilter")
+            .applyingFilter("CINoiseReduction", parameters: [
+                "inputNoiseLevel": 0.02 + 0.04 * s,
+                "inputSharpness": 0.3
+            ])
+        // 只在"暗部 + 低对比"区域混入平滑结果，亮部与强边缘保持原样。
+        let shadowMask = source
+            .applyingFilter("CIColorControls", parameters: [
+                kCIInputBrightnessKey: -0.16,
+                kCIInputContrastKey: 1.9 + 1.4 * s
+            ])
+            .applyingFilter("CIMaximumComponent")
+            .applyingFilter("CIColorInvert")
+            .cropped(to: extent)
+        let flattened = smoothed.applyingFilter("CIBlendWithMask", parameters: [
+            kCIInputBackgroundImageKey: source,
+            kCIInputMaskImageKey: shadowMask
+        ])
+        let graded = CIFilter(name: "CIColorControls", parameters: [
+            kCIInputImageKey: flattened,
+            kCIInputContrastKey: 1.0 + 0.05 * s,
+            kCIInputSaturationKey: 1.0 - 0.1 * s
+        ])?.outputImage ?? flattened
+        guard let output = context.createCGImage(graded.cropped(to: extent), from: extent) else {
+            throw ProcessingError.encodingFailed
+        }
+        return output
     }
 
     private static func encodeJPEG(_ image: CGImage, quality: Double) throws -> Data {
@@ -159,7 +278,10 @@ final class GalleryViewModel: ObservableObject {
     @Published var chosen: [GalleryEnhancement: String] = [
         .resuper: GalleryCatalog.resuper.first?.id ?? "",
         .macro: GalleryCatalog.macro.first?.id ?? "",
-        .reflection: GalleryCatalog.reflection.first?.id ?? ""
+        .reflection: GalleryCatalog.reflection.first?.id ?? "",
+        .night: GalleryCatalog.night.first?.id ?? "",
+        .glare: GalleryCatalog.glare.first?.id ?? "",
+        .ghost: GalleryCatalog.ghost.first?.id ?? ""
     ]
     @Published var isProcessing = false
     @Published var progress: Double = 0
@@ -306,7 +428,7 @@ struct GalleryView: View {
 
     private var controls: some View {
         VStack(spacing: 8) {
-            HStack(spacing: 8) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
                 ForEach(GalleryEnhancement.allCases) { item in
                     Button {
                         model.enhancement = item

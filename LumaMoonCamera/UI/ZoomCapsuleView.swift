@@ -44,8 +44,8 @@ struct ZoomCapsuleView: View {
                         .font(.system(size: 15, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                     Text(expandedByHold
-                         ? "左右滑动变焦 · 松手收起轮盘"
-                         : (isExpanded ? "轻点胶囊收起轮盘" : "按住左右滑动 · 轻点开轮盘"))
+                         ? "左右滑动变焦 · 松手结束"
+                         : (isExpanded ? "轻点胶囊收起轮盘" : "长按左右滑动 · 轻点开轮盘"))
                         .font(.caption2)
                         .foregroundStyle(.white.opacity(0.62))
                 }
@@ -70,8 +70,8 @@ struct ZoomCapsuleView: View {
                             holdStartZoom = holdBase
                             driver.forceReadout(holdBase)
                             CameraHaptics.zoomTick()
-                            // 长按：把轮盘叫出来只做显示，变焦靠在这条长椭圆上左右滑。
-                            onExpand(true)
+                            // 长按：不弹变焦轮盘，直接在这条长椭圆上左右滑；轮盘只在短按时出现。
+                            onExpand(false)
                             onHoldActive(true)
                         }
                         guard expandedByHold else { return }
@@ -92,7 +92,7 @@ struct ZoomCapsuleView: View {
                             expandedByHold = false
                             holdStartZoom = nil
                             onHoldActive(false)
-                            // 松手就收起轮盘；只有短按才会让轮盘常驻。
+                            // 长按期间本来就没弹轮盘，这里再清一次状态，避免残留。
                             onExpand(false)
                         } else if elapsed < 0.6, moved < Self.moveSlop {
                             // 短按：把轮盘叫出来常驻，之后靠滑轮盘调焦；再点一下收起。

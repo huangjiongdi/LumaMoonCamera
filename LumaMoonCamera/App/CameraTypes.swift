@@ -744,6 +744,9 @@ enum GalleryEnhancement: String, CaseIterable, Identifiable {
     case reflection = "消除反光"
     case resuper = "AI 二次超清"
     case macro = "微距增强"
+    case night = "夜景增强"
+    case glare = "消除眩光"
+    case ghost = "消除鬼影"
 
     var id: String { rawValue }
     var symbol: String {
@@ -751,6 +754,16 @@ enum GalleryEnhancement: String, CaseIterable, Identifiable {
         case .reflection: return "circle.lefthalf.filled"
         case .resuper: return "wand.and.stars"
         case .macro: return "camera.macro"
+        case .night: return "moon.stars.fill"
+        case .glare: return "sun.max.trianglebadge.exclamationmark"
+        case .ghost: return "square.on.square.dashed"
+        }
+    }
+    /// 这三种是"自动识别 + 抑制"的算法/网络混合管线，界面里如实标注，不冒充端到端生成模型。
+    var isDetectAndSuppress: Bool {
+        switch self {
+        case .night, .glare, .ghost: return true
+        default: return false
         }
     }
 }
@@ -813,11 +826,34 @@ enum GalleryCatalog {
         }
     }()
 
+    /// 夜景 / 眩光 / 鬼影：先自动识别问题区域（暗部、镜面高光、低对比重复轮廓），
+    /// 再按强度抑制；这里给的是强度档位，不是十个训练网络，界面文案也按"自动识别"标注。
+    private static func strengthPresets(_ prefix: String, base: String) -> [GalleryOption] {
+        let levels: [(String, Int)] = [("极轻", 1), ("轻", 2), ("标准", 4), ("强", 7), ("极限", 10)]
+        return levels.map { name, value in
+            GalleryOption(
+                id: "\(prefix)-\(value)",
+                name: "\(base) · \(name)",
+                detail: value,
+                speed: max(1, 6 - value / 2),
+                isAlgorithmic: true,
+                note: value >= 7 ? "强力抑制，可能压掉一点真实细节" : "保留原始质感优先"
+            )
+        }
+    }
+
+    static let night: [GalleryOption] = strengthPresets("night", base: "夜景增强")
+    static let glare: [GalleryOption] = strengthPresets("glare", base: "眩光抑制")
+    static let ghost: [GalleryOption] = strengthPresets("ghost", base: "鬼影抑制")
+
     static func options(for enhancement: GalleryEnhancement) -> [GalleryOption] {
         switch enhancement {
         case .reflection: return reflection
         case .resuper: return resuper
         case .macro: return macro
+        case .night: return night
+        case .glare: return glare
+        case .ghost: return ghost
         }
     }
 }
