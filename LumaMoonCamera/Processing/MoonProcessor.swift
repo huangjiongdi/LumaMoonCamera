@@ -25,6 +25,8 @@ struct MoonProcessingResult {
     let placedAtLightSource: Bool
     /// 对齐评分（圆内比环外亮多少，0…1），用于回查这一次有没有对准。
     let alignmentScore: Double
+    /// 实际写进这张图的白平衡偏移（随机抖动 + 实测色偏），EXIF 用这个值。
+    var whiteBalanceUsed: Double = 0
 }
 
 /// Fuses the three moon frames, registers them on the round light source, and (optionally) lays a
@@ -126,12 +128,16 @@ final class MoonProcessor {
         let detected = resolved?.disc ?? disc
         disc = detected
 
+        // 实拍月亮的色偏只量一次：既喂给渲染，也写回结果，EXIF 才能如实记录真实用掉的白平衡。
+        let measuredTint = resolved.map { discTintShift(of: $0.disc, in: fused) } ?? 0
+        let totalWhiteBalance = whiteBalanceShift + measuredTint
+
         if synthesizeTexture,
            let black = MoonPhaseRenderer.renderFullDisc(width: fused.width, height: fused.height,
                                                         clarity: clarity,
                                                         center: resolved?.disc.center,
                                                         radius: resolved?.disc.radius,
-                                                        whiteBalanceShift: whiteBalanceShift,
+                                                        whiteBalanceShift: totalWhiteBalance,
                                                         clarityScale: clarityScale) {
             // v12.2：用户要求"月亮不要超清了，用原图"。
             // 所以这里不再对合成结果做锐化/超分二次处理，母版什么样就出什么样，
@@ -144,7 +150,8 @@ final class MoonProcessor {
                                         generationMode: generationMode,
                                         discAttempts: resolved?.attempts ?? 0,
                                         placedAtLightSource: placed,
-                                        alignmentScore: resolved?.score ?? 0)
+                                        alignmentScore: resolved?.score ?? 0,
+                                        whiteBalanceUsed: totalWhiteBalance)
         }
 
         return MoonProcessingResult(image: fused, moonDetected: resolved != nil, framesFused: fusedCount,
@@ -154,7 +161,8 @@ final class MoonProcessor {
                                     generationMode: generationMode,
                                     discAttempts: resolved?.attempts ?? 0,
                                     placedAtLightSource: placed,
-                                    alignmentScore: resolved?.score ?? 0)
+                                    alignmentScore: resolved?.score ?? 0,
+                                    whiteBalanceUsed: totalWhiteBalance)
     }
 
     /// 月面专用锐化：两级 unsharp（大半径立月海边界、小半径立环形山壁），
@@ -273,6 +281,40 @@ final class MoonProcessor {
         }
         guard let best, best.score >= 0.12 else { return nil }
         return (best.disc, best.score, attempts)
+    }
+
+    /// 从真实圆光源上读色偏：圆内 0.55 半径的平均 R−B 差，映射成 −10…+10 的白平衡偏移。
+    ///
+    /// 实拍的月亮很少是纯白：低空、薄云、城市路灯反射都会让它偏暖（R ≥ G > B）。
+    /// 母版本身是中性灰白，直接贴上去会比先看到的那个月亮"冷一截"。这里把实拍
+    /// 圆光源的色偏量出来，按同一方向轻推母版，观感才和取景框里那个月亮像。
+    /// 1.5% 的 R−B 差算中性，5% 打到满格；偏冷（B > R）则给负值。
+    private func discTintShift(of disc: MoonDisc, in image: CGImage) -> Double {
+        let size = 96
+        guard let bitmap = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8,
+                                     bytesPerRow: size * 4, space: colorSpace,
+                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return 0 }
+        bitmap.interpolationQuality = .low
+        bitmap.draw(image, in: CGRect(x: 0, y: 0, width: size, height: size))
+        guard let data = bitmap.data else { return 0 }
+        let pixels = data.bindMemory(to: UInt8.self, capacity: size * size * 4)
+        let scale = CGFloat(size) / CGFloat(max(image.width, image.height))
+        let cx = disc.center.x * scale
+        let cy = CGFloat(size) - disc.center.y * scale
+        let r = max(1.5, disc.radius * scale) * 0.55
+        var sumR = 0.0, sumB = 0.0, count = 0.0
+        for y in 0..<size {
+            let dy = CGFloat(y) + 0.5 - cy
+            for x in 0..<size {
+                let dx = CGFloat(x) + 0.5 - cx
+                guard (dx * dx + dy * dy).squareRoot() <= r else { continue }
+                let o = (y * size + x) * 4
+                sumR += Double(pixels[o]); sumB += Double(pixels[o + 2]); count += 1
+            }
+        }
+        guard count > 12 else { return 0 }
+        let diff = (sumR - sumB) / count / 255.0
+        return max(-10, min(10, (diff - 0.015) / 0.035 * 10))
     }
 
     /// 把圆盘当假设，量"圆内比环外亮多少"（归一化到 0…1）。这就是"和原图对齐"的可量化版本。

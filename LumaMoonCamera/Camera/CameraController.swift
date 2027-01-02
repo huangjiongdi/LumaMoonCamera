@@ -1623,6 +1623,8 @@ final class CameraController: NSObject, ObservableObject {
             adaptive: tuning.adaptiveLensEnabled,
             legacyNonlinear: tuning.legacyNonlinearZoom)
         tuning.nonlinearZoomEnabled = enabled
+        // 新版与旧版是互斥的两套设备方案，不能同时挂着。
+        if enabled, tuning.legacyNonlinearZoom { tuning.legacyNonlinearZoom = false }
         persistSettings()
         let isVirtual = CameraZoomMapping.usesVirtualCamera(
             nonlinear: tuning.nonlinearZoomEnabled,
@@ -1653,6 +1655,7 @@ final class CameraController: NSObject, ObservableObject {
             adaptive: tuning.adaptiveLensEnabled,
             legacyNonlinear: tuning.legacyNonlinearZoom)
         tuning.adaptiveLensEnabled = enabled
+        if enabled, tuning.legacyAdaptiveLens { tuning.legacyAdaptiveLens = false }
         persistSettings()
         let isVirtual = CameraZoomMapping.usesVirtualCamera(
             nonlinear: tuning.nonlinearZoomEnabled,
@@ -1679,6 +1682,8 @@ final class CameraController: NSObject, ObservableObject {
     func setLegacyAdaptiveLens(_ on: Bool) {
         guard tuning.legacyAdaptiveLens != on else { return }
         tuning.legacyAdaptiveLens = on
+        // 旧版启用即关闭新版自适应镜头。
+        if on { tuning.adaptiveLensEnabled = false }
         persistSettings()
         sessionQueue.async {
             self.resetZoomRequests()
@@ -1694,6 +1699,8 @@ final class CameraController: NSObject, ObservableObject {
     func setLegacyNonlinearZoom(_ on: Bool) {
         guard tuning.legacyNonlinearZoom != on else { return }
         tuning.legacyNonlinearZoom = on
+        // 旧版启用即关闭新版，两套设备方案不能并存。
+        if on { tuning.nonlinearZoomEnabled = false }
         persistSettings()
         reloadCameraInput(
             startingMessage: on ? "正在切回旧版非线性变焦（物理镜头硬切）…" : "正在恢复新版连续变焦（虚拟多摄）…",

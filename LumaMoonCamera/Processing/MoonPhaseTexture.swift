@@ -204,7 +204,9 @@ enum MoonPhaseRenderer {
         var radius = requestedRadius.map { Double($0) } ?? fallbackRadius
         // 上限收到 0.5×短边（直径=画幅）：再大就会把月盘顶出画面被切掉一圈，
         // 观感上就是"拉得太满"。识别到光源时也用这条上限兜住。
-        radius = max(side * 0.06, min(side * 0.50, radius))
+        // 上限按"不超出画幅"给到 0.62（直径 1.24×短边，被画幅裁边之前不会再缩小），
+        // 这样识别到真实月亮时用的就是它自己的半径，不会被悄悄改小。
+        radius = max(side * 0.06, min(side * 0.62, radius))
         var cx = Double(width) / 2
         var cy = Double(height) / 2
         if let center {
