@@ -245,21 +245,21 @@ jobs:
           FILES=(artifacts/LumaMoonCamera-iPhone16ProMax.ipa artifacts/SHA256SUMS.txt artifacts/model-report.json)
           # 先建空的 release，再逐个 --clobber 上传：以前把三个文件和 create 放一起，
           # 大文件上传中途重试会撞 "ReleaseAsset.name already exists"（422）直接判负。
-          if ! gh release view v20.0-r2 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create v20.0-r2 \
+          if ! gh release view v20.0-r3 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create v20.0-r3 \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
-              --title 'Luma Moon Camera v20.0-r2' \
-              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v20.0 adds a global AI super resolution switch in settings. On, every mode runs the selected model and then scales the result to the chosen output resolution. Off, the whole super resolution stage is skipped, no model runs, nothing is upscaled, and the app saves the sensor frame it actually captured. The moon page keeps its own AI switch, and turning the global switch off also stops the moon composite from being super resolved. Version 20.0 build 56.'
+              --title 'Luma Moon Camera v20.0-r3' \
+              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v20.0 build 57 restores the V2.1 sharpness scale. Edge sharpening is back to the V2.1 formula, 0.18 plus detail times 0.62 with a 0.72 multiplier above five times zoom, and the edge strength slider now sits at a neutral 0.62 so its default value changes nothing. Detail injection goes back to the fixed 16, 28 and 34 percent floors instead of climbing toward half the image. Above ten times zoom the finishing unsharp mask and the real detail injection are no longer skipped outright, which was what made high zoom output look soft next to V2.1; they now run at a 0.42 gain scale capped at 0.34. Real detail injection also keeps a small flat area floor so smooth surfaces stop looking like model paint. Version 20.0 build 57.'
           fi
           for file in "${FILES[@]}"; do
             for attempt in 1 2 3 4; do
-              if gh release upload v20.0-r2 "$file" --repo "$GITHUB_REPOSITORY" --clobber; then
+              if gh release upload v20.0-r3 "$file" --repo "$GITHUB_REPOSITORY" --clobber; then
                 break
               fi
               echo "upload retry $attempt for $file"
               sleep 10
             done
           done
-          gh release view v20.0-r2 --repo "$GITHUB_REPOSITORY" --json url,assets
+          gh release view v20.0-r3 --repo "$GITHUB_REPOSITORY" --json url,assets
 

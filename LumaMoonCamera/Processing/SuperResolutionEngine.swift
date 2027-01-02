@@ -75,15 +75,18 @@ final class SuperResolutionEngine {
             }
             return plain
         }
-        // 10× 以上的成片永远不做收尾 unsharp：这一档的输入是设备数字变焦出来的糊图，
-        // 小半径 unsharp 只会把"糊边"描成一圈白边，轮廓内侧再留一道暗线，正是
-        // 用户看到的"边缘抗拒、不是正常边缘、双轮廓"。清晰度交给模型和输入端的掩膜锐化。
+        // v20.0：10× 以上不再"整段跳过"锐化与回注 —— 那一刀切下去，高倍率出片只剩模型的
+        // 软输出，用户拿 V2.1 一比就是"好糊"。V2.1 是全倍率都做小半径 unsharp + 细节回注，
+        // 只是强度随倍率递减；现在按同样口径恢复，高倍率用 0.42 的衰减系数。
         let highZoomBand = effort.zoom >= 10
-        if !highZoomBand, effort.sharpenGain > 0.02 || tuning.sharpening > 0.02 || tuning.edgeSharpenLevel > 0.02 {
+        // 高倍率留一点"能出棱角"的强度上限，但不给白边留空间：上限 0.34，半径仍是 0.6。
+        let gainScale = highZoomBand ? 0.42 : 1
+        if effort.sharpenGain > 0.02 || tuning.sharpening > 0.02 || tuning.edgeSharpenLevel > 0.02 {
             // 上限抬到 0.88，半径仍锁 0.6——只让轮廓变硬（有棱有角），不给白边留空间。
             // 输入已经过"双级降噪 + 边缘掩膜锐化"，这里再小半径收尾不会把噪点描出来。
-            let fine = min(0.88, 0.12 + effort.sharpenGain * 0.42
-                           + tuning.sharpening * 0.2 + tuning.edgeSharpenLevel * 0.26)
+            let fine = min(highZoomBand ? 0.34 : 0.88,
+                           (0.12 + effort.sharpenGain * 0.42
+                            + tuning.sharpening * 0.2 + tuning.edgeSharpenLevel * 0.26) * gainScale)
             ci = ci.applyingFilter("CIUnsharpMask", parameters: [
                 kCIInputRadiusKey: 0.6,
                 kCIInputIntensityKey: fine
@@ -96,8 +99,9 @@ final class SuperResolutionEngine {
                 ])
             }
         }
-        if !highZoomBand, let detail, effort.detailMix > 0.02,
-           let injected = injectRealDetail(base: ci, detail: detail, extent: extent, mix: effort.detailMix) {
+        if let detail, effort.detailMix > 0.02,
+           let injected = injectRealDetail(base: ci, detail: detail, extent: extent,
+                                           mix: effort.detailMix) {
             ci = injected
         }
         if effort.highZoomPolish {
@@ -121,6 +125,7 @@ final class SuperResolutionEngine {
     /// 于是"干净"和"有棱有角"能同时拿到。
     private func injectRealDetail(base: CIImage, detail: CGImage, extent: CGRect, mix: Double) -> CIImage? {
         let strength = max(0, min(0.92, mix))
+        let flatFloor = min(0.18, strength * 0.55)
         guard detail.width > 0, detail.height > 0, extent.width > 0, strength > 0.002 else { return nil }
         let scale = extent.width / CGFloat(detail.width)
         guard scale.isFinite, scale > 0 else { return nil }
@@ -138,11 +143,16 @@ final class SuperResolutionEngine {
                 kCIInputContrastKey: 1.8,
                 kCIInputBrightnessKey: 0.05
             ])
+            // v20.0：加一层"平坦区基线"。纯边缘掩膜在平坦区完全不混真实像素，
+            // 那一块就只剩模型生成的东西——V2.1 是全图按 16%/28%/34% 混，观感更"实"。
+            // 这里让平坦区也混一点（最多 18%），边缘仍按梯度加到满值，两头都保住。
             .applyingFilter("CIColorMatrix", parameters: [
                 "inputRVector": CIVector(x: CGFloat(strength), y: 0, z: 0, w: 0),
                 "inputGVector": CIVector(x: 0, y: CGFloat(strength), z: 0, w: 0),
                 "inputBVector": CIVector(x: 0, y: 0, z: CGFloat(strength), w: 0),
-                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1)
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+                "inputBiasVector": CIVector(x: CGFloat(flatFloor), y: CGFloat(flatFloor),
+                                            z: CGFloat(flatFloor), w: 0)
             ])
             .cropped(to: extent)
         // inputImage = 真实放大图（上游），background = 超分结果，mask 亮的地方取真实图。

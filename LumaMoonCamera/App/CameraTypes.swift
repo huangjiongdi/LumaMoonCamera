@@ -901,21 +901,26 @@ struct ProcessingEffort: Equatable {
         // v2.2：超长焦不再压低锐化，而是"先降噪、再出棱角、最后超分"。
         // 边缘强度单独一条滑杆，高倍率再叠一档加强，但半径始终很小，避免大半径光晕把边缘泡软。
         let boost = tuning.highZoomEdgeBoost && displayZoom >= 5 ? 1.12 : 1
-        let gain = (0.15 + detail * 0.5 + edge * 0.35) * boost
+        // v20.0：锐化口径回到 V2.1 —— (0.18 + 精细度 × 0.62)，5× 以上乘 0.72 压一档。
+        // 边缘强度滑杆保留，但以 0.62 为"零位"：默认不动，往右加、往左减。
+        let edgeDelta = (edge - 0.62) * 0.5
+        let gain = (0.18 + detail * 0.62) * (displayZoom >= 5 ? 0.72 : 1) * (1 + edgeDelta) * boost
         // 细节回注：滑杆是主体，倍率只保证一个"高倍率至少这么多"的下限。
         // v2.3 的回注是边缘掩膜式的（平坦区完全不混），所以上限可以放到 0.9 而不糊。
         let mixBase = max(0, min(1, tuning.detailMixLevel))
         let mixFloor = displayZoom >= 10 ? 0.34 : (displayZoom >= 5 ? 0.28 : 0.16)
-        let mixCeiling = displayZoom >= 10 ? 0.08 : 0
+        // V2.1 的回注是固定 16% / 28% / 34%；滑杆 0.55 就是这三个基准值，
+        // 往右最多再抬 0.5 倍，不会像之前那样直接冲到 0.5 把模型纹理全盖掉。
+        let mixValue = mixFloor + (mixBase - 0.55) * 0.5
         return ProcessingEffort(
             overlap: max(4, min(32, overlap)),
             budgetScale: budgetScale,
             // 上限抬到 0.9：用户明确要"锐化拉、有棱有角"。仍留 0.1 的余量给收尾锐化，
             // 避免两层锐化叠满把边缘推出白边。
-            sharpenGain: min(0.9, gain),
+            sharpenGain: min(0.9, max(0.05, gain)),
             dualStageSharpen: detail > 0.55 && displayZoom < 5,
             highZoomPolish: displayZoom >= 30,
-            detailMix: min(0.9, max(mixFloor, mixBase * 0.9 + mixCeiling)),
+            detailMix: min(0.9, max(0.10, mixValue)),
             zoom: Double(displayZoom))
     }
 
