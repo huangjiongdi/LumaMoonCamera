@@ -339,8 +339,13 @@ final class MoonProcessor {
             let offset = start * 4
             let r = Float(pixels[offset]), g = Float(pixels[offset + 1]), b = Float(pixels[offset + 2])
             let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
-            let chroma = max(r, max(g, b)) - min(r, min(g, b))
-            if luminance < thresholds.luminance || chroma > thresholds.chroma { visited[start] = true; continue }
+            // v20.2：不再用"色差上限"卡暖黄光。
+            //
+            // 暖黄路灯的色差可以到 190+，按原来的 `chroma <= thresholds.chroma`
+            // 整块会在种子阶段就被跳过——用户看到的"明明是圆的暖黄色却永远不认"
+            // 就是这个门槛。现在改成方向判定：只排除偏冷（蓝高于红）和偏绿/青的圆，
+            // 暖黄、暖白、纯白、微冷白都能当种子。
+            if luminance < thresholds.luminance || Self.isColdOrAlien(r, g, b) { visited[start] = true; continue }
             var stack = [start]
             var points: [(Int, Int)] = []
             var luminanceSum = 0.0
@@ -357,8 +362,7 @@ final class MoonProcessor {
                     let q = next * 4
                     let rr = Float(pixels[q]), gg = Float(pixels[q + 1]), bb = Float(pixels[q + 2])
                     let l = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb
-                    let c = max(rr, max(gg, bb)) - min(rr, min(gg, bb))
-                    if l >= thresholds.luminance - 18 && c <= thresholds.chroma + 18 { stack.append(next) }
+                    if l >= thresholds.luminance - 18 && !Self.isColdOrAlien(rr, gg, bb) { stack.append(next) }
                 }
             }
             guard points.count >= 24, points.count < size * size / 3 else { continue }
@@ -400,6 +404,15 @@ final class MoonProcessor {
         return MoonDisc(center: center, radius: radius, area: blob.points.count)
     }
 
+    /// 偏冷或偏绿的像素：蓝明显高于红（显示屏、冷白 LED、蓝天），或绿明显压过红与蓝
+    /// （绿色灯、青色彩灯）。暖黄/暖白/中性白都不算，红灯笼那种纯红也不算冷绿，
+    /// 但它会在后面的饱和度上限里被挡掉。
+    static func isColdOrAlien(_ r: Float, _ g: Float, _ b: Float) -> Bool {
+        if b > r + 14 { return true }
+        if g > r + 26, g > b + 26 { return true }
+        return false
+    }
+
     private func whiteRatio(of points: [(Int, Int)], pixels: UnsafeMutablePointer<UInt8>, size: Int) -> Double {
         guard !points.isEmpty else { return 0 }
         var white = 0
@@ -420,7 +433,13 @@ final class MoonProcessor {
             // ② 偏蓝偏冷的圆（蓝分量明显高于绿，那是路灯、显示屏、蓝天反射）。
             // 暖黄、暖白、纯白、微冷的白都在范围内。
             let blueNotDominant = b <= g * 1.04 + 6
-            if saturation <= 0.55, blueNotDominant, luminance >= 95 { white += 1 }
+            // 暖色（R ≥ G ≥ B，且绿不低于红的 55%）单独放松饱和度上限：
+            // 真实路灯、暖白灯、低空暖月色的饱和度轻松过 0.7，用统一 0.55 会把
+            // "暖黄色的圆"整片否掉。红灯笼那种纯红（绿远低于红）仍然排除，
+            // 彩灯的紫/绿/青也仍然排除。
+            let warm = (r + 1 >= g) && (g + 1 >= b) && (g >= r * 0.55)
+            let cap = warm ? 0.92 : 0.55
+            if saturation <= cap, blueNotDominant, luminance >= 95 { white += 1 }
         }
         return Double(white) / Double(points.count)
     }
