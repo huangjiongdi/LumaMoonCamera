@@ -77,6 +77,8 @@ final class CameraController: NSObject, ObservableObject {
     private let moonProbe = MoonProcessor()
     private let moonProbeContext = CIContext(options: [.cacheIntermediates: false])
     private var moonProbeFlag = false
+    /// 侧向检测专用队列：跟视频帧回调、session 配置都分开，检测再慢也不影响变焦。
+    private let probeQueue = DispatchQueue(label: "camera.moon-probe", qos: .utility)
     private var moonProbeBusy = false
     private var lastMoonProbeTime: CFTimeInterval = 0
     private let realtimeEnhancer = RealtimeZoomEnhancer()
@@ -187,7 +189,11 @@ final class CameraController: NSObject, ObservableObject {
             // 回来先把倍率重放一遍：预览层重连后 videoZoomFactor 可能停在旧的 constituent 上，
             // 不重放就会出现"回到 App 倍率是 30×，画面却是 1×"。
             self.resetZoomRequests()
-            self.setZoomInternal(max(0.5, self.lastRequestedDisplay))
+            // 回前台只把**当前这颗镜头**的因子写回去，绝不顺手换镜头：
+            // 以前这里调的是 setZoomInternal(publishUI: true)，而 publishUI 就是"强制落镜头"
+            // 的信号，于是每次从别的 App 切回来都会立刻重挂一次 constituent——那一下就是黑屏。
+            // 现在镜头保持不动，只恢复倍率；要换镜头等用户滑完/松手（foregroundGestureGate）。
+            self.replayCurrentLensZoom()
             DispatchQueue.main.async { self.isSessionRunning = self.session.isRunning }
         }
     }
@@ -331,6 +337,23 @@ final class CameraController: NSObject, ObservableObject {
     /// 这时候跟着手指连续切 constituent 会出现一次画面重置的观感；等这一下手势结束
     /// 再一次落定，回来第一下就不会闪。
     private var foregroundGestureGate = false
+
+    /// 回到前台时的"只恢复倍率、不换镜头"重放。
+    private func replayCurrentLensZoom() {
+        dispatchPrecondition(condition: .onQueue(sessionQueue))
+        guard let device = videoDeviceInput?.device else { return }
+        let display = max(0.5, lastRequestedDisplay)
+        let isVirtual = (virtualDevice != nil) && device === virtualDevice
+        let base: CGFloat = isVirtual ? virtualDisplayBase : lockedLens.displayBase
+        let maximumNative = max(1, device.maxAvailableVideoZoomFactor)
+        let factor = min(maximumNative, max(1, display / max(0.1, base)))
+        applyNativeZoom(factor, on: device, smooth: false)
+        let delivered = factor * base
+        let previewScale = min(PreviewTransform.maxZoomScale, max(1, display / max(0.01, delivered)))
+        if abs(currentPreviewScale - previewScale) > 0.01 {
+            DispatchQueue.main.async { self.applyPreviewScale(previewScale) }
+        }
+    }
 
     /// 预览帧率决定推进频率：30fps 格式每 1/30 秒推一次，60fps 格式每 1/60 秒推一次。
     /// 之前是 16ms 定死，和 30fps 预览对不齐，会出现"跨两帧跳一大步、下一帧不动"的抽搐感。
@@ -2036,10 +2059,31 @@ extension CameraController {
     /// 每 1.2 秒读一帧预览：找圆盘、算亮面比例与盈亏方向，更新左下角标签。
     /// 全部在 videoQueue 上跑（512 宽的灰度分析，单次几毫秒），主线程只收一个字符串。
     fileprivate func probeMoonPhase(_ buffer: CVPixelBuffer) {
-        // v11.2：超级月亮一律按圆月出图，不再逐帧读月相。
-        // 识别结果已经不影响任何贴图，留着这每 1.2 秒一次的 512 宽灰度分析
-        // 只会和变焦写入、实时超分抢算力（拖动时的顿挫就是这么来的）。
-        _ = buffer
+        // v12.2：恢复侧向检测，但只做一件事——判断取景框里有没有**白色圆光源**，
+        // 有就在左下角显示「已识别月亮」，没有就留空（拍摄时按普通照片出片）。
+        // 频率压到 0.8 秒一次、缩略图 320 宽，单次几毫秒，绝不跟变焦写入抢算力。
+        let now = CACurrentMediaTime()
+        guard now - lastMoonProbeTime > 0.8, !moonProbeBusy else { return }
+        lastMoonProbeTime = now
+        let ci = CIImage(cvPixelBuffer: buffer)
+        let longSide = max(ci.extent.width, ci.extent.height)
+        guard longSide > 32 else { return }
+        let scale = 320 / longSide
+        let scaled = ci.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        guard let image = CIContext(options: [.cacheIntermediates: false])
+            .createCGImage(scaled, from: scaled.extent) else { return }
+        moonProbeBusy = true
+        let sensitivity = tuning.moonRecognitionSensitivity
+        probeQueue.async { [weak self] in
+            let disc = MoonProcessor().detectDisc(in: image,
+                                                  thresholds: .forSensitivity(sensitivity))
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.moonProbeBusy = false
+                let text = disc == nil ? "" : "已识别月亮"
+                if self.moonPhaseLabel != text { self.moonPhaseLabel = text }
+            }
+        }
     }
 
     /// v11.2：月相标签已从取景框移除（用户要求不要图标、一律圆月），这里只负责清空。

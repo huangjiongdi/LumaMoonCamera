@@ -150,6 +150,20 @@ struct CameraRootView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 15))
                     .allowsHitTesting(false)
             }
+            if !camera.moonPhaseLabel.isEmpty {
+                // 左下角：白色圆光源实时识别结果（"已识别月亮" / 空）。
+                // 只读文本，不拦手势；黑色半透明胶囊是为了在任何画面上都读得清。
+                Text(camera.moonPhaseLabel)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(.black.opacity(0.55), in: Capsule())
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                    .padding(.leading, 12)
+                    .padding(.bottom, 12)
+                    .allowsHitTesting(false)
+            }
             if showLevel {
                 LevelOverlay()
                     .aspectRatio(3 / 4, contentMode: .fit)

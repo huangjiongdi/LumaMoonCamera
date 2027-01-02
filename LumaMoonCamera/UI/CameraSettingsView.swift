@@ -280,6 +280,19 @@ struct CameraSettingsView: View {
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+                        Picker("识别强度（白色光源）", selection: Binding(
+                            get: { camera.tuning.moonRecognitionSensitivity },
+                            set: { camera.tuning.moonRecognitionSensitivity = $0 }
+                        )) {
+                            ForEach(1...5, id: \.self) { level in
+                                Text(level == 5 ? "5 超灵敏" : "\(level)").tag(level)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        Text("只认白色（低饱和）的圆形光源，暖黄路灯、彩色灯带不算。五档改的是同一套判据的宽严：亮度门槛、允许色度、圆度与填充下限、白像素占比。1 档只认干净的白月；3 档默认；5 档超灵敏——偏灰、偏暗、被薄云压过的圆光源也能认出来。识别不到就按普通照片出片，不硬贴月亮。当前：\(camera.tuning.moonRecognitionSensitivity) 档。")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                         Picker("生成方式", selection: Binding(
                             get: { camera.tuning.moonGenerationMode },
                             set: { camera.tuning.moonGenerationMode = $0 }

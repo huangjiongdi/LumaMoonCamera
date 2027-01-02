@@ -506,6 +506,10 @@ struct CaptureTuning: Equatable, Codable {
     /// 随机清晰度：打开后每次成片的清晰度在母版的 75%–200% 之间随机；
     /// 关掉就是固定 200%（母版原清晰度 + 满额锐化）。压画质靠软化母版，提画质靠加强锐化与对比。
     var moonRandomClarity: Bool = false
+    /// 白色光源识别强度，五档（1 最严 … 5 超灵敏）。
+    /// 档位改的是检测器的三件事：亮度门槛、允许的色度（"是不是白的"）、圆度/填充的宽严。
+    /// 5 档不是标签：档 5 会把偏灰、偏暗、边缘不完整的圆光源也算进来，档 1 基本只认干净的白月。
+    var moonRecognitionSensitivity: Int = 3
 
     /// 全默认参数 init：既能写 `CaptureTuning()`，也能按名字挑几项覆盖（预览、图库回处理、测试都在用）。
     init(exposureBias: Float = -0.3,
@@ -590,6 +594,7 @@ extension CaptureTuning {
         case realtimeSuperResEnabled, realtimeSuperResModelID, autoRotatePhotoEnabled
         case nonlinearZoomEnabled, adaptiveLensEnabled, extremeStabilizationEnabled, moonClarity
         case moonGenerationMode, moonRandomWhiteBalance, moonRandomClarity
+        case moonRecognitionSensitivity
         case detailMixLevel, moonPhasePriority, stabilizationLevel
     }
 
@@ -648,6 +653,8 @@ extension CaptureTuning {
         moonGenerationMode = generationRaw.flatMap(MoonGenerationMode.init(rawValue:)) ?? base.moonGenerationMode
         moonRandomWhiteBalance = flag(.moonRandomWhiteBalance, base.moonRandomWhiteBalance)
         moonRandomClarity = flag(.moonRandomClarity, base.moonRandomClarity)
+        let sensitivity = (try? container.decodeIfPresent(Int.self, forKey: .moonRecognitionSensitivity)) ?? nil
+        moonRecognitionSensitivity = min(5, max(1, sensitivity ?? base.moonRecognitionSensitivity))
     }
 
     func encode(to encoder: Encoder) throws {
@@ -686,6 +693,7 @@ extension CaptureTuning {
         try container.encode(moonGenerationMode.rawValue, forKey: .moonGenerationMode)
         try container.encode(moonRandomWhiteBalance, forKey: .moonRandomWhiteBalance)
         try container.encode(moonRandomClarity, forKey: .moonRandomClarity)
+        try container.encode(moonRecognitionSensitivity, forKey: .moonRecognitionSensitivity)
     }
 }
 

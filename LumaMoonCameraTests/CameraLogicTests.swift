@@ -1523,4 +1523,22 @@ final class FullMoonRenderingTests: XCTestCase {
             }
         }
     }
+
+    func testMoonRecognitionSensitivityLadderIsMonotonic() {
+        // 五档必须真的是五档：亮度门槛逐档下降、允许色度逐档放宽、白像素占比逐档下降。
+        let ladder = (1...5).map { MoonDetectionThresholds.forSensitivity($0) }
+        for index in 1..<ladder.count {
+            XCTAssertLessThan(ladder[index].luminance, ladder[index - 1].luminance,
+                              "\(index + 1) 档应比 \(index) 档更容易认出偏暗的光源")
+            XCTAssertGreaterThan(ladder[index].chroma, ladder[index - 1].chroma,
+                                 "档位越高允许的色度越大")
+            XCTAssertLessThan(ladder[index].whiteRatio, ladder[index - 1].whiteRatio,
+                              "档位越高要求的白像素占比越低")
+        }
+        // 越界输入不崩，压回 1…5。
+        XCTAssertEqual(MoonDetectionThresholds.forSensitivity(0).luminance,
+                       MoonDetectionThresholds.forSensitivity(1).luminance)
+        XCTAssertEqual(MoonDetectionThresholds.forSensitivity(9).luminance,
+                       MoonDetectionThresholds.forSensitivity(5).luminance)
+    }
 }

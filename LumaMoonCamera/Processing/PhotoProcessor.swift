@@ -56,7 +56,8 @@ actor PhotoProcessor {
                                                 clarity: options.tuning.moonClarity,
                                                 generationMode: options.tuning.moonGenerationMode,
                                                 whiteBalanceShift: wbShift,
-                                                clarityScale: clarityScale) {
+                                                clarityScale: clarityScale,
+                                                sensitivity: options.tuning.moonRecognitionSensitivity) {
                 decoded = [moon.image]
                 synthesizedMoonTexture = moon.textureSynthesized
                 moonPhaseNote = moon.phase.summary
@@ -74,6 +75,8 @@ actor PhotoProcessor {
                 if moon.framesFused > 1, moon.discRegistered {
                     warning = [warning, "已按圆心与半径对齐融合 \(moon.framesFused) 帧"].compactMap { $0 }.joined(separator: "；")
                 }
+            } else if options.tuning.moonGenerationMode == .detected {
+                warning = "没有识别到白色圆光源（识别强度 \(options.tuning.moonRecognitionSensitivity) 档），已按普通照片出片"
             } else {
                 warning = "月面合成失败，已用单帧继续处理"
             }
@@ -240,6 +243,13 @@ actor PhotoProcessor {
             : options.resolution
         let output: CGImage
         var didUseModel = false
+        if options.mode == .moon, synthesizedMoonTexture {
+            // v12.2：用户要求"月亮不用超清了，用原图"。
+            // 黑底 + 内置母版画出来的月盘本身就是成品，再进一次超分只会把 1024 的母版
+            // 摊薄成更糊的一层；所以月亮合成成功后**整段跳过超分引擎**，直接原分辨率出片。
+            output = source
+            progress(0.90)
+        } else {
         do {
             output = try engine.process(source, resolution: engineResolution, model: model,
                                         tuning: processingTuning, effort: effort,
@@ -274,6 +284,7 @@ actor PhotoProcessor {
             } else {
                 throw modelError
             }
+        }
         }
 
         progress(0.92)

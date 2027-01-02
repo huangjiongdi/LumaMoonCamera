@@ -40,7 +40,8 @@ final class MoonProcessor {
                  clarity: MoonClarity = .ultra,
                  generationMode: MoonGenerationMode = .detected,
                  whiteBalanceShift: Double = 0,
-                 clarityScale: Double = 2.0) -> MoonProcessingResult? {
+                 clarityScale: Double = 2.0,
+                 sensitivity: Int = 3) -> MoonProcessingResult? {
         guard let originalBase = images.first else { return nil }
         // Three full-resolution captures plus aligned copies can exceed the per-app memory limit.
         // Align and fuse at a bounded working size; the selected SR pipeline runs afterwards.
@@ -50,7 +51,8 @@ final class MoonProcessor {
         }
         guard let base = prepared.first else { return nil }
 
-        let baseDisc = detectDisc(in: base)
+        let thresholds = MoonDetectionThresholds.forSensitivity(sensitivity)
+        let baseDisc = detectDisc(in: base, thresholds: thresholds)
         var fused = base
         var fusedCount = 1
         var discRegistered = false
@@ -63,7 +65,7 @@ final class MoonProcessor {
             var discAligned = 0
             for image in prepared.dropFirst() where image.width == base.width && image.height == base.height {
                 var transform: CGAffineTransform?
-                if let baseDisc, let floatingDisc = detectDisc(in: image),
+                if let baseDisc, let floatingDisc = detectDisc(in: image, thresholds: thresholds),
                    let discTransform = MoonDiscAlignment.registration(base: baseDisc, floating: floatingDisc) {
                     transform = discTransform
                     discAligned += 1
@@ -115,7 +117,11 @@ final class MoonProcessor {
         // 对齐校验：把圆盘圆心/半径当假设，量"圆内比环外亮多少"。分数不够就说明这次没对准
         // （光源被切掉、两个光源粘在一起、画面整体过曝），按用户要求自动重来两次——
         // 依次拿第二帧、对比提升后的帧再识别，取分数最高的一次；两次重来仍不达标才退成居中。
-        let resolved = resolveDisc(frames: prepared, fused: fused, mode: generationMode)
+        let resolved = resolveDisc(frames: prepared, fused: fused, mode: generationMode,
+                                   thresholds: thresholds)
+        // 用户要求：识别后生成且**真的没认出白色圆光源**时，不硬贴一个居中月亮，
+        // 直接返回 nil，由上层按普通照片出片（左下角也不显示"已识别月亮"）。
+        if generationMode == .detected, resolved == nil { return nil }
         let placed = resolved != nil
         let detected = resolved?.disc ?? disc
         disc = detected
@@ -247,7 +253,8 @@ final class MoonProcessor {
     /// 用户要求「判定一下有没有跟原图对齐，如果没有就重来，自动重来两次」，所以这里最多试三次：
     /// 第一帧 → 第二帧 → 对比提升后的融合帧。任一次的对齐评分一达标就停，省掉多余的重来。
     private func resolveDisc(frames: [CGImage], fused: CGImage,
-                             mode: MoonGenerationMode) -> (disc: MoonDisc, score: Double, attempts: Int)? {
+                             mode: MoonGenerationMode,
+                             thresholds: MoonDetectionThresholds) -> (disc: MoonDisc, score: Double, attempts: Int)? {
         guard mode == .detected else { return nil }
         var sources: [CGImage] = Array(frames.prefix(2))
         if let boosted = boosted(fused) { sources.append(boosted) }
@@ -255,7 +262,7 @@ final class MoonProcessor {
         var best: (disc: MoonDisc, score: Double)?
         for image in sources {
             attempts += 1
-            guard let disc = detectDisc(in: image) else { continue }
+            guard let disc = detectDisc(in: image, thresholds: thresholds) else { continue }
             let score = alignmentScore(of: disc, in: image)
             if score > (best?.score ?? 0) { best = (disc, score) }
             // 0.16 是"圆内比环外亮 16%"：真实的月亮/灯轻松过线，糊成一团或两个光源粘连过不了。
@@ -313,7 +320,7 @@ final class MoonProcessor {
 
     /// Finds the round light source and fits its circle. The fit uses the blob boundary, which gives
     /// sub-pixel centres even when the disc is only a few hundred pixels across.
-    func detectDisc(in image: CGImage) -> MoonDisc? {
+    func detectDisc(in image: CGImage, thresholds: MoonDetectionThresholds = .forSensitivity(3)) -> MoonDisc? {
         let size = 224
         guard let bitmap = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8,
                                      bytesPerRow: size * 4, space: colorSpace,
@@ -330,7 +337,7 @@ final class MoonProcessor {
             let r = Float(pixels[offset]), g = Float(pixels[offset + 1]), b = Float(pixels[offset + 2])
             let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
             let chroma = max(r, max(g, b)) - min(r, min(g, b))
-            if luminance < 150 || chroma > 110 { visited[start] = true; continue }
+            if luminance < thresholds.luminance || chroma > thresholds.chroma { visited[start] = true; continue }
             var stack = [start]
             var points: [(Int, Int)] = []
             var luminanceSum = 0.0
@@ -348,7 +355,7 @@ final class MoonProcessor {
                     let rr = Float(pixels[q]), gg = Float(pixels[q + 1]), bb = Float(pixels[q + 2])
                     let l = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb
                     let c = max(rr, max(gg, bb)) - min(rr, min(gg, bb))
-                    if l >= 135 && c <= 120 { stack.append(next) }
+                    if l >= thresholds.luminance - 18 && c <= thresholds.chroma + 18 { stack.append(next) }
                 }
             }
             guard points.count >= 24, points.count < size * size / 3 else { continue }
@@ -357,7 +364,12 @@ final class MoonProcessor {
             let width = maxX - minX + 1, height = maxY - minY + 1
             let aspect = Double(width) / Double(height)
             let fill = Double(points.count) / Double(width * height)
-            guard aspect > 0.45 && aspect < 2.2, fill > 0.24 else { continue }
+            guard aspect > thresholds.aspectLow, aspect < thresholds.aspectHigh,
+                  fill > thresholds.fillMin else { continue }
+            // 「必须是白色光源」：blob 内低饱和（白/灰白）像素的占比要够。
+            // 暖黄路灯、橙色招牌、彩色灯带饱和度都很高，这一步把它们挡在外面；
+            // 灵敏度越高，允许的"白"越宽松（偏灰、过曝边缘也算）。
+            if whiteRatio(of: points, pixels: pixels, size: size) < thresholds.whiteRatio { continue }
             let centerDistance = hypot(Double(minX + maxX) / 2 - Double(size) / 2, Double(minY + maxY) / 2 - Double(size) / 2)
             let mean = luminanceSum / Double(points.count)
             let score = mean * sqrt(Double(points.count)) * fill / (1 + centerDistance / 200)
@@ -383,6 +395,22 @@ final class MoonProcessor {
         let radius = CGFloat(maxX - minX + 1) * scaleToImage / 2
         guard radius > 1 else { return nil }
         return MoonDisc(center: center, radius: radius, area: blob.points.count)
+    }
+
+    private func whiteRatio(of points: [(Int, Int)], pixels: UnsafeMutablePointer<UInt8>, size: Int) -> Double {
+        guard !points.isEmpty else { return 0 }
+        var white = 0
+        for point in points {
+            let o = (point.1 * size + point.0) * 4
+            let r = Double(pixels[o]), g = Double(pixels[o + 1]), b = Double(pixels[o + 2])
+            let high = max(r, max(g, b)), low = min(r, min(g, b))
+            if high <= 1 { continue }
+            let saturation = (high - low) / high
+            // 亮度也要够：白纸在暗处不是光源。
+            let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+            if saturation <= 0.24 && luminance >= 110 { white += 1 }
+        }
+        return Double(white) / Double(points.count)
     }
 
     private func boundaryPoints(of points: [(Int, Int)], size: Int) -> [CGPoint] {
@@ -423,3 +451,30 @@ private extension CGImage {
         return CIContext(options: [.workingColorSpace: colorSpace]).createCGImage(ci, from: crop, format: .RGBA8, colorSpace: colorSpace)
     }
 }
+
+struct MoonDetectionThresholds {
+    let luminance: Float
+    let chroma: Float
+    let fillMin: Double
+    let aspectLow: Double
+    let aspectHigh: Double
+    let whiteRatio: Double
+
+    /// 五档识别强度。1 = 只认干净的白月，5 = 超灵敏（偏灰的圆灯、被薄云压过的月亮都能认）。
+    /// 数字不是装饰：每一档同时放宽亮度门槛、"白"的色度上限、圆度与填充下限、白像素占比。
+    static func forSensitivity(_ raw: Int) -> MoonDetectionThresholds {
+        switch min(5, max(1, raw)) {
+        case 1: return MoonDetectionThresholds(luminance: 190, chroma: 60, fillMin: 0.34,
+                                               aspectLow: 0.70, aspectHigh: 1.43, whiteRatio: 0.72)
+        case 2: return MoonDetectionThresholds(luminance: 175, chroma: 80, fillMin: 0.30,
+                                               aspectLow: 0.62, aspectHigh: 1.61, whiteRatio: 0.62)
+        case 3: return MoonDetectionThresholds(luminance: 160, chroma: 105, fillMin: 0.27,
+                                               aspectLow: 0.55, aspectHigh: 1.82, whiteRatio: 0.52)
+        case 4: return MoonDetectionThresholds(luminance: 145, chroma: 130, fillMin: 0.23,
+                                               aspectLow: 0.48, aspectHigh: 2.08, whiteRatio: 0.42)
+        default: return MoonDetectionThresholds(luminance: 128, chroma: 165, fillMin: 0.18,
+                                                aspectLow: 0.40, aspectHigh: 2.50, whiteRatio: 0.30)
+        }
+    }
+}
+
