@@ -135,9 +135,14 @@ final class PreviewUIView: UIView {
     /// 预览层带着变焦/防抖的仿射变换，必须先逆变换回未放大的层坐标再交给 AVFoundation，
     /// 否则高倍率下点按对焦会偏到画面另一侧。
     func devicePoint(from viewPoint: CGPoint) -> CGPoint? {
-        // CATransform3D 没有 `inverted()`（那是 CGAffineTransform 的接口），
-        // 必须用 Core Animation 的求逆函数；矩阵不可逆时它会原样返回，后面还有 isFinite 兜底。
-        let inverse = CATransform3DInvert(previewLayer.transform)
+        // 预览层的变换是用 `setAffineTransform` 写进去的纯 2D 仿射，读回来却是 CATransform3D。
+        // 直接取 3D 矩阵没有 `inverted()`，所以按 Core Animation 的列主序还原成 CGAffineTransform
+        // 再求逆：m11/m12/m21/m22 是线性部分，m41/m42 是平移。
+        let t = previewLayer.transform
+        let affine = CGAffineTransform(a: CGFloat(t.m11), b: CGFloat(t.m12),
+                                       c: CGFloat(t.m21), d: CGFloat(t.m22),
+                                       tx: CGFloat(t.m41), ty: CGFloat(t.m42))
+        let inverse = affine.inverted()
         let layerPoint = viewPoint.applying(inverse)
         let point = previewLayer.captureDevicePointConverted(fromLayerPoint: layerPoint)
         guard point.x.isFinite, point.y.isFinite else { return nil }
