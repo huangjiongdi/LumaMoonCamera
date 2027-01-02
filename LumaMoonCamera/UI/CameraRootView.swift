@@ -236,7 +236,6 @@ struct CameraRootView: View {
             if camera.tuning.showHistogram, camera.lumaHistogram.count > 4 {
                 // 右上角小直方图：32 档亮度、7 次/秒，随设备方向转内容，不出预览框。
                 HistogramOverlay(bins: camera.lumaHistogram, spin: histogramSpin)
-                    .frame(width: 76, height: 48)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                     .padding(.trailing, 12)
                     .padding(.top, 12)
@@ -599,28 +598,36 @@ struct HistogramOverlay: View {
     }
 
     var body: some View {
-        ZStack {
-            Canvas { context, size in
-                guard bins.count > 1 else { return }
-                let width = size.width, height = size.height
-                var path = Path()
-                path.move(to: CGPoint(x: 0, y: height))
-                for (index, value) in bins.enumerated() {
-                    let x = width * CGFloat(index) / CGFloat(bins.count - 1)
-                    let y = height - CGFloat(max(0, min(1, value))) * (height - 1)
-                    path.addLine(to: CGPoint(x: x, y: y))
-                }
-                path.addLine(to: CGPoint(x: width, y: height))
-                path.closeSubpath()
-                context.fill(path, with: .color(.white.opacity(0.20)))
-                context.stroke(path, with: .color(.white.opacity(0.88)), lineWidth: 1)
+        // 整块一起转：内容、底板、圆角都属于同一个矩形，旋转后中心不动，
+        // 所以位置仍然钉在预览框右上角，只是这个长方形跟着屏幕方向躺下。
+        Canvas { context, size in
+            guard bins.count > 1 else { return }
+            let width = size.width, height = size.height
+            var path = Path()
+            path.move(to: CGPoint(x: 0, y: height))
+            for (index, value) in bins.enumerated() {
+                let x = width * CGFloat(index) / CGFloat(bins.count - 1)
+                let y = height - CGFloat(max(0, min(1, value))) * (height - 1)
+                path.addLine(to: CGPoint(x: x, y: y))
             }
-            .frame(width: swapped ? 48 : 76, height: swapped ? 76 : 48)
-            .rotationEffect(.degrees(spin))
+            path.addLine(to: CGPoint(x: width, y: height))
+            path.closeSubpath()
+            context.fill(path, with: .color(.white.opacity(0.20)))
+            context.stroke(path, with: .color(.white.opacity(0.88)), lineWidth: 1)
         }
         .frame(width: 76, height: 48)
         .background(Color.black.opacity(0.35))
         .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+        // 描边跟着内容一起转：用户要"长方形也旋转"，只转柱子会看成一块不动的窗。
+        .overlay(
+            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                .stroke(Color.white.opacity(0.45), lineWidth: 1)
+        )
+        .rotationEffect(.degrees(spin))
+        // 旋转后 76×48 的长方形外接圆是 90pt：固定成 90×90 的框，
+        // 布局占位不随方向变化，画面其他元素不会被挤动。
+        .frame(width: 90, height: 90)
+        .allowsHitTesting(false)
     }
 }
 

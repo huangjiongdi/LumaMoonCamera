@@ -1535,33 +1535,61 @@ final class CameraController: NSObject, ObservableObject {
 
     func setNonlinearZoom(_ enabled: Bool) {
         guard tuning.nonlinearZoomEnabled != enabled else { return }
+        let wasVirtual = CameraZoomMapping.usesVirtualCamera(
+            nonlinear: tuning.nonlinearZoomEnabled,
+            adaptive: tuning.adaptiveLensEnabled,
+            legacyNonlinear: tuning.legacyNonlinearZoom)
         tuning.nonlinearZoomEnabled = enabled
         persistSettings()
-        // 虚拟多摄现在是常驻的：四个开关组合都接同一颗设备，切换开关只改平滑策略。
-        // 原来这里会 reload 会话（约一秒黑屏），纯粹是白屏——用户抱怨"黑屏"有一份就是它。
-        sessionQueue.async {
-            self.resetZoomRequests()
-            self.publishZoomState()
+        let isVirtual = CameraZoomMapping.usesVirtualCamera(
+            nonlinear: tuning.nonlinearZoomEnabled,
+            adaptive: tuning.adaptiveLensEnabled,
+            legacyNonlinear: tuning.legacyNonlinearZoom)
+        if wasVirtual != isVirtual {
+            // 只有"虚拟 ↔ 物理"这种设备类型真的变了才重挂，其余只在同一颗设备上换策略。
+            reloadCameraInput(
+                startingMessage: isVirtual ? "正在接入虚拟多摄…" : "正在切到单颗物理镜头…",
+                doneMessage: isVirtual
+                    ? "非线性变焦已开启：0.5×–300× 连续推近，镜头在系统内部交接"
+                    : "非线性变焦已关闭：只挂一颗物理镜头，按倍率固定分段，不再连推")
+        } else {
+            sessionQueue.async {
+                self.resetZoomRequests()
+                self.publishZoomState()
+            }
+            statusMessage = isVirtual ? "非线性变焦策略已更新（仍走虚拟多摄）" : "非线性变焦策略已更新"
         }
-        statusMessage = enabled
-            ? "非线性变焦已开启：整机接入虚拟多摄，0.5×–300× 连续推近"
-            : "非线性变焦已关闭：镜头按倍率与距离直切，倍率仍然连续"
     }
 
     /// 切换自适应镜头：同样重启会话；打开后由系统按光线/对焦距离挑镜头，
     /// 关掉且非线性变焦也关着时回到分段锁定单镜头。
     func setAdaptiveLens(_ enabled: Bool) {
         guard tuning.adaptiveLensEnabled != enabled else { return }
+        let wasVirtual = CameraZoomMapping.usesVirtualCamera(
+            nonlinear: tuning.nonlinearZoomEnabled,
+            adaptive: tuning.adaptiveLensEnabled,
+            legacyNonlinear: tuning.legacyNonlinearZoom)
         tuning.adaptiveLensEnabled = enabled
         persistSettings()
-        // 同上：不再重配会话，开关即时生效、不黑屏。
-        sessionQueue.async {
-            self.resetZoomRequests()
-            self.publishZoomState()
+        let isVirtual = CameraZoomMapping.usesVirtualCamera(
+            nonlinear: tuning.nonlinearZoomEnabled,
+            adaptive: tuning.adaptiveLensEnabled,
+            legacyNonlinear: tuning.legacyNonlinearZoom)
+        if wasVirtual != isVirtual {
+            reloadCameraInput(
+                startingMessage: isVirtual ? "正在接入虚拟多摄…" : "正在切到单颗物理镜头…",
+                doneMessage: isVirtual
+                    ? "自适应镜头已开启：按对焦距离挑镜头，交接在系统内部完成"
+                    : "自适应镜头已关闭：只按倍率固定分段，一段一颗镜头，不再按距离换")
+        } else {
+            sessionQueue.async {
+                self.resetZoomRequests()
+                self.publishZoomState()
+            }
+            statusMessage = enabled
+                ? "自适应镜头已开启：按对焦距离挑选镜头"
+                : "自适应镜头已关闭：镜头只由倍率决定"
         }
-        statusMessage = enabled
-            ? "自适应镜头已开启：按对焦距离挑选镜头，交接仍走同一条管线"
-            : "自适应镜头已关闭：镜头只由倍率决定，倍率依旧连续"
     }
 
     /// 实验性「旧版自适应镜头」：只按倍率固定分段，不看对焦距离。即时生效，不重配会话。
