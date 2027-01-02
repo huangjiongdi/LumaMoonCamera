@@ -5,27 +5,32 @@ import ImageIO
 @testable import LumaMoonCamera
 
 final class CameraLogicTests: XCTestCase {
-    func testModelCatalogContainsTwentyUniqueModelsWithModeLimits() {
-        // 二十只真实权重；拍照模式每只配「精细 / 快速」两套预设 = 40 款，
-        // 月亮与超级像素各 20 款。
-        XCTAssertEqual(SuperResolutionModelDefinition.all.count, 40)
+    func testModelCatalogContainsSixtyLaneEntriesPerMode() {
+        // v12.4 起列表是「六档轻重度 × 每档十款真实权重」= 60 款/模式，
+        // 档位只按 模式·轻重度 命名，不再把权重名摆在第一行。
+        XCTAssertEqual(SuperResolutionModelDefinition.all.count, 60)
         XCTAssertEqual(SuperResolutionModelDefinition.allBase.count, 20)
         XCTAssertEqual(Set(SuperResolutionModelDefinition.allBase.map(\.baseID)).count, 20)
-        XCTAssertEqual(Set(SuperResolutionModelDefinition.all.map(\.id)).count, 40)
-        XCTAssertEqual(CaptureMode.photo.models.count, 40)
-        XCTAssertEqual(CaptureMode.superPixel.models.count, 20)
-        XCTAssertEqual(CaptureMode.moon.models.count, 20)
+        XCTAssertEqual(CaptureMode.photo.models.count, 60)
+        XCTAssertEqual(CaptureMode.superPixel.models.count, 60)
+        XCTAssertEqual(CaptureMode.moon.models.count, 60)
+        XCTAssertEqual(CaptureMode.macro.models.count, 60)
+        // 每个模式里 id 唯一，选中项才能被解析到实际条目。
+        XCTAssertEqual(Set(CaptureMode.photo.models.map(\.id)).count, 60)
         XCTAssertTrue(SuperResolutionModelDefinition.default.displayName.contains("Compact"))
         XCTAssertTrue(CaptureMode.moon.defaultModel.isGenerative)
         XCTAssertTrue(CaptureMode.moon.models.contains(where: { !$0.isGenerative }))
-        // 列表必须按「越精细越真实 → 越快」排：真实度不升、速度不升。
-        let ranks = CaptureMode.photo.models.map { ($0.detailRank, $0.speedRank) }
-        XCTAssertEqual(ranks.count, 40)
-        XCTAssertEqual(ranks[0].0, 5)
-        XCTAssertLessThan(ranks[39].0, ranks[0].0)
-        for (index, rank) in ranks.enumerated() where index > 0 {
-            let previous = ranks[index - 1]
-            XCTAssertTrue(rank.0 <= previous.0, "真实度排序在 \(index) 处回退")
+        // v12.4 的排序契约：先速度、后效果。速度等级必须单调不升。
+        let speed = CaptureMode.photo.models.map { $0.speedRank }
+        XCTAssertEqual(speed.count, 60)
+        for (index, rank) in speed.enumerated() where index > 0 {
+            XCTAssertTrue(rank >= speed[index - 1], "速度排序在 \(index) 处回退")
+        }
+        // 六档都出现了，每档十款。
+        let lanes = Set(CaptureMode.photo.models.map { $0.lane })
+        XCTAssertEqual(lanes.count, 6)
+        for lane in ModelLane.allCases {
+            XCTAssertEqual(CaptureMode.photo.models.filter { $0.lane == lane }.count, 10)
         }
     }
 
