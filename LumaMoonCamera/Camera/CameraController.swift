@@ -178,11 +178,16 @@ final class CameraController: NSObject, ObservableObject {
             start()
             return
         }
+        DispatchQueue.main.async { self.foregroundGestureGate = true }
         sessionQueue.async {
             if !self.session.isRunning {
                 self.session.startRunning()
                 self.scheduleVirtualBaseCalibration()
             }
+            // 回来先把倍率重放一遍：预览层重连后 videoZoomFactor 可能停在旧的 constituent 上，
+            // 不重放就会出现"回到 App 倍率是 30×，画面却是 1×"。
+            self.resetZoomRequests()
+            self.setZoomInternal(max(0.5, self.lastRequestedDisplay))
             DispatchQueue.main.async { self.isSessionRunning = self.session.isRunning }
         }
     }
@@ -237,6 +242,11 @@ final class CameraController: NSObject, ObservableObject {
         let target = clampDisplayZoom(value)
         markZoomInteraction()
         if commit {
+            if Thread.isMainThread {
+                foregroundGestureGate = false
+            } else {
+                DispatchQueue.main.async { self.foregroundGestureGate = false }
+            }
             zoomLock.lock()
             pendingPublishUI = true
             zoomInterpTarget = target
@@ -252,6 +262,16 @@ final class CameraController: NSObject, ObservableObject {
             // 松手：一次落定，并把界面状态刷到最后那一档。
             guard shouldSchedule else { return }
             sessionQueue.asyncAfter(deadline: .now() + 0.016) { self.drainZoomRequests() }
+            return
+        }
+        // 门控只在主线程判（UI 手势都在主线程）；万一从别的队列调进来，按"不门控"处理，
+        // 避免为了读一个 Bool 去 main.sync 把自己堵死。
+        let gate = Thread.isMainThread ? foregroundGestureGate : false
+        if gate {
+            // 回前台第一下手势：只让读数跟着走，画面与镜头等松手一次性落定。
+            DispatchQueue.main.async {
+                if abs(self.displayZoom - target) > 0.0005 { self.displayZoom = target }
+            }
             return
         }
         zoomLock.lock()
@@ -303,6 +323,14 @@ final class CameraController: NSObject, ObservableObject {
     private var zoomInterpTarget: CGFloat = 1
     private var zoomInterpApplied: CGFloat = 1
     private var zoomTicker: DispatchSourceTimer?
+
+    /// 从别的 App 切回相机后的第一次手势：滑动过程只跟读数，松手才真正落镜头与倍率。
+    ///
+    /// 用户的要求是「切回相机以后，必须左右滑完/轮盘滑完松手才切焦段和镜头」。
+    /// 刚回前台时预览层刚重连、`activePrimaryConstituentDevice` 还在跳，
+    /// 这时候跟着手指连续切 constituent 会出现一次画面重置的观感；等这一下手势结束
+    /// 再一次落定，回来第一下就不会闪。
+    private var foregroundGestureGate = false
 
     /// 预览帧率决定推进频率：30fps 格式每 1/30 秒推一次，60fps 格式每 1/60 秒推一次。
     /// 之前是 16ms 定死，和 30fps 预览对不齐，会出现"跨两帧跳一大步、下一帧不动"的抽搐感。
@@ -622,9 +650,11 @@ final class CameraController: NSObject, ObservableObject {
         // 月光/微距要按物理镜头取采样尺寸，虚拟设备拿不到。
         physicalDevices = Self.discoverLenses()
         let device: AVCaptureDevice?
-        if CameraZoomMapping.usesVirtualCamera(nonlinear: tuning.nonlinearZoomEnabled,
+        if sessionMode != .macro,
+           CameraZoomMapping.usesVirtualCamera(nonlinear: tuning.nonlinearZoomEnabled,
                                               adaptive: tuning.adaptiveLensEnabled) {
             // 非线性变焦 / 自适应镜头：整机改接虚拟多摄像，镜头交接全交给 AVFoundation。
+            // 微距模式例外：它必须"只用超广角"，虚拟多摄会在 2× 以上自己切主摄，所以走物理镜头。
             // 这颗设备自己就是"多摄"，所以 0.5×–上限 之间是连续光学+数字的混合推近，不跳。
             let virtual = Self.discoverVirtualCamera()
             virtualDevice = virtual
@@ -633,10 +663,17 @@ final class CameraController: NSObject, ObservableObject {
                 ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
         } else {
             // 分段锁镜头：只连物理镜头，虚拟多摄不参与，跨段直接换 input。
+            // 微距模式直接挂超广角，避免"先装主摄再切超广角"多一次断流。
             virtualDevice = nil
-            device = physicalDevices[.wide]
-                ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
-                ?? AVCaptureDevice.default(.builtInUltraWideCamera, for: .video, position: .back)
+            if sessionMode == .macro {
+                device = physicalDevices[.ultraWide]
+                    ?? AVCaptureDevice.default(.builtInUltraWideCamera, for: .video, position: .back)
+                    ?? physicalDevices[.wide]
+            } else {
+                device = physicalDevices[.wide]
+                    ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
+                    ?? AVCaptureDevice.default(.builtInUltraWideCamera, for: .video, position: .back)
+            }
         }
         guard let device else {
             DispatchQueue.main.async { self.statusMessage = "未找到可用后置相机" }
@@ -1056,6 +1093,7 @@ final class CameraController: NSObject, ObservableObject {
         // 虚拟多摄的最小倍率是 1×（它自己的 1.0 就是主摄视野）：0.5–0.99 交给物理超广角，
         // 否则 0.5× 会被设备下限抬成 1×，看起来就是「0.5 倍没用、1 倍变成了 0.5 的画面」。
         if requested >= 0.985,
+           sessionMode != .macro,
            CameraZoomMapping.usesVirtualCamera(nonlinear: tuning.nonlinearZoomEnabled,
                                                adaptive: tuning.adaptiveLensEnabled),
            let virtual = virtualDevice,
@@ -1606,12 +1644,13 @@ final class CameraController: NSObject, ObservableObject {
             let delta = abs(device.videoZoomFactor - value)
             guard delta > 0.0008 else { return }
             if smooth {
-                // 目标距离按"50ms 走完"折成速率：拖动中每帧差距都小，速率不会掉到
-                // 0.6 那种慢速，也就不会出现"跟不上手指、随后猛地追上来"的抽动。
+                // 过渡时长固定 0.40s：预览 60fps 时约 24 帧、30fps 时约 12 帧，正好落在
+                // 用户要求的"切镜头必须有 15–30 帧过渡"区间。以前按 50ms 折速率，
+                // 一次大跳 3 帧就冲到底，观感上就是"啪一下跳过去"，跟黑屏一样难受。
                 // 正在 ramp 时**不要** cancel：再次调用 ramp 会从当前位置平滑续上新目标，
                 // cancel 才是让画面一顿一顿的真正原因。
                 // ramp 的第二个参数是 Float，传 CGFloat 会编译不过（v3.3 构建就折在这里）。
-                let rate = max(0.5, min(64, Float(delta / 0.05)))
+                let rate = max(0.4, min(64, Float(delta / CGFloat(ZoomInterpolation.handoffDuration))))
                 device.ramp(toVideoZoomFactor: value, withRate: rate)
             } else {
                 if device.isRampingVideoZoom { device.cancelVideoZoomRamp() }

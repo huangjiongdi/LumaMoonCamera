@@ -1097,6 +1097,9 @@ final class AdaptiveLensTests: XCTestCase {
         // 真机上是 100–300ms 断流（"每次切换镜头都短暂黑屏"）；虚拟多摄的镜头交接
         // 发生在同一条管线内部，帧不断。基准改由 calibrateVirtualBaseIfNeeded 实测，
         // 触顶差额仍交给预览放大与成片裁切，所以旧的两个毛病不再成立。
+        // 镜头交接的过渡帧数：30fps 与 60fps 两端都必须落在 15–30 帧。
+        XCTAssertEqual(ZoomInterpolation.handoffFrames(maxFrameRate: 30), 15)
+        XCTAssertEqual(ZoomInterpolation.handoffFrames(maxFrameRate: 60), 30)
         XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: false, adaptive: false))
         XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: false))
         XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: false, adaptive: true))

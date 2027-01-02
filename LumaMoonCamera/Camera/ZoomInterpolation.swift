@@ -10,6 +10,15 @@ enum ZoomInterpolation {
     /// 时间常数：约 55ms 收拢到目标。60fps 下每帧推进约 27%，跟手且连续；
     /// 90ms 时手感偏"追不上"，120ms 以上每帧变化过大反而发跳。
     static let timeConstant: TimeInterval = 0.055
+    /// 镜头交接 / 大跳变的过渡时长：30fps 恰好 15 帧、60fps 恰好 30 帧，
+    /// 两端都落在用户要求的"15–30 帧过渡"里。
+    static let handoffDuration: TimeInterval = 0.50
+
+    /// 过渡时长在给定预览帧率下覆盖多少帧（用于自检与测试）。
+    static func handoffFrames(maxFrameRate: Double) -> Int {
+        Int((handoffDuration * (maxFrameRate >= 55 ? 60 : 30)).rounded())
+    }
+
     /// 认为已经到位的阈值（显示倍率单位）。
     static let settleEpsilon: CGFloat = 0.0015
 
