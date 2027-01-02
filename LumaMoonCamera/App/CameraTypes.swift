@@ -304,7 +304,10 @@ struct SuperResolutionModelDefinition: Identifiable, Hashable {
     private static func speedFirstSort(_ lhs: Self, _ rhs: Self) -> Bool {
         if lhs.speedRank != rhs.speedRank { return lhs.speedRank > rhs.speedRank }
         if lhs.detailRank != rhs.detailRank { return lhs.detailRank > rhs.detailRank }
-        return lhs.displayName < rhs.displayName
+        // 兜底键必须唯一：同一只权重会在不同档位里重复出现，displayName 相同就会
+        // 让比较器退化成「既不小于也不大于」的等价关系，排序结果不再稳定，
+        // 表现出来就是列表里偶发一次速度回退。用 id（含 lane 与预设）收口。
+        return lhs.id < rhs.id
     }
 
     /// 每个模式从二十只真实权重里挑 10 只——六种排序各不一样，所以六个模式里的
