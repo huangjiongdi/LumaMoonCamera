@@ -726,7 +726,8 @@ final class CameraController: NSObject, ObservableObject {
         let device: AVCaptureDevice?
         if sessionMode != .macro,
            CameraZoomMapping.usesVirtualCamera(nonlinear: tuning.nonlinearZoomEnabled,
-                                              adaptive: tuning.adaptiveLensEnabled) {
+                                              adaptive: tuning.adaptiveLensEnabled,
+                                              legacyNonlinear: tuning.legacyNonlinearZoom) {
             // 非线性变焦 / 自适应镜头：整机改接虚拟多摄像，镜头交接全交给 AVFoundation。
             // 微距模式例外：它必须"只用超广角"，虚拟多摄会在 2× 以上自己切主摄，所以走物理镜头。
             // 这颗设备自己就是"多摄"，所以 0.5×–上限 之间是连续光学+数字的混合推近，不跳。
@@ -757,7 +758,8 @@ final class CameraController: NSObject, ObservableObject {
         // 包括贴脸时自动落超广角做微距。非线性变焦只要求交接平滑，这一段不额外放开。
         if let virtualDevice,
            CameraZoomMapping.usesVirtualCamera(nonlinear: tuning.nonlinearZoomEnabled,
-                                              adaptive: tuning.adaptiveLensEnabled) {
+                                              adaptive: tuning.adaptiveLensEnabled,
+                                              legacyNonlinear: tuning.legacyNonlinearZoom) {
             // 只在倍率变化时切 constituent：不许系统按光线自作主张换镜头，
             // 否则用户按倍率选到的镜头会被暗中换掉（"1× 又不是主摄了"）。
             virtualDevice.setPrimaryConstituentDeviceSwitchingBehavior(
