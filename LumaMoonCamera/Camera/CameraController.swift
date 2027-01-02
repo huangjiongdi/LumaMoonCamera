@@ -1837,28 +1837,18 @@ final class CameraController: NSObject, ObservableObject {
         let crossing = Self.crossesSwitchPoint(from: lastVirtualFactor, to: applied,
                                               points: Self.switchFactors(of: device))
         let jump = distance > max(0.75, applied * 0.08) || crossing
-        // 跨 constituent 切换点绝不调 device.ramp：真机上 ramp 跨越 2.0 / 10.0 这两个内部
-        // 倍率时会冻 2–4 帧，画面就是"点任意倍数先黑一下再出来"。改成让 ticker 逐帧直写，
-        // 交接由系统按帧完成，画面连续。
-        // 只要这一跳跨了 constituent 切换点，就一律交给 ticker 逐帧推进，**绝不走 ramp**。
-        // 以前这里写 `crossing && zoomTicker == nil`：上一条 ticker 还没停时（连续点档位、
-        // 松手瞬间又改倍率），crossing 会被判掉，落进 ramp 分支——真机 ramp 跨 2.0/10.0
-        // 会冻 2–4 帧，用户看到的就是"5× 以上点任意倍数先黑一下"。
-        if crossing {
-            if zoomTicker == nil {
-                startZoomTicker()
-            } else {
-                // ticker 已在跑：只改目标，不再自己写一次 factor，避免两个写入者打架。
-                zoomLock.lock()
-                zoomInterpTarget = applied
-                zoomLock.unlock()
-            }
-            return
-        }
-        // 拖动中**直写** videoZoomFactor：ticker 每帧只推进一点，直写与预览帧严格对齐。
-        // v10.x 每帧都调 ramp，ramp 永远追不上每帧变一次的目标，手指和画面之间攒下滞后，
-        // 松手时再猛追一下——用户说的「一卡一抽」就是这条链。只有点刻度/大跳变才走 ramp。
-        applyNativeZoom(applied, on: device, smooth: !stepping && jump, useDeviceMaximum: true)
+        // v21.0：跨 constituent 切换点（2.0 / 10.0 这类内部倍率）重新交给 device ramp。
+        //
+        // 用户指定要回退到 V20.0 安装包之前那套非线性：那套在跨界时用
+        // `ramp(toVideoZoomFactor:withRate:)`，时长 0.50s——60fps 下 30 帧、30fps 下 15 帧，
+        // 正好是他要求的「切镜头必须有 15–30 帧过渡」。ramp 由 AVFoundation 在同一条
+        // 采集管线上完成 constituent 交接，不涉及 removeInput/addInput，所以不黑屏。
+        // 之后 v20.1 那段"跨界改成 ticker 逐帧直写"的改动整段撤掉：逐帧直写会在跨界那一帧
+        // 硬切 constituent，真机上是掉帧加顿一下。
+        // 只有非跨界的拖动才直写，避免每帧 ramp 追不上目标造成滞后。
+        applyNativeZoom(applied, on: device,
+                        smooth: crossing || (!stepping && jump),
+                        useDeviceMaximum: true)
         lastVirtualFactor = applied
 
         lockedLens = ZoomLens.lens(forDisplay: requested)

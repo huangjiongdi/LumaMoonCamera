@@ -245,21 +245,21 @@ jobs:
           FILES=(artifacts/LumaMoonCamera-iPhone16ProMax.ipa artifacts/SHA256SUMS.txt artifacts/model-report.json)
           # 先建空的 release，再逐个 --clobber 上传：以前把三个文件和 create 放一起，
           # 大文件上传中途重试会撞 "ReleaseAsset.name already exists"（422）直接判负。
-          if ! gh release view v20.3 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create v20.3 \
+          if ! gh release view v21.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create v21.0 \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
-              --title 'Luma Moon Camera v20.3' \
-              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v20.3 reorganises the zoom switches so the two new items sit together at the top of the zoom section as New nonlinear zoom and New adaptive lens, while the three experimental items, legacy nonlinear zoom, legacy adaptive lens and legacy stabilization, live in the experimental section below with matching New and Old names. Old and new are now mutually exclusive: turning on any legacy switch turns off its new counterpart automatically, so the two device plans can never both be on. Moon white balance now follows the real moon: the app samples the round light source it actually found, measures its red to blue offset, and pushes the same direction into the built in master, so a warm low moon stays warm instead of coming out cold, and the optional random white balance is narrowed to plus or minus four instead of ten. The synthesized disc is placed with the measured centre and radius, and the radius cap is relaxed so a large moon is never silently shrunk to fit. Everything else carries over from v20.2. Version 20.3 build 54.'
+              --title 'Luma Moon Camera v21.0' \
+              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v21.0 carries the zoom pipeline back to the behaviour of the build before V20.0, which the user asked for by name. A lens crossing is handled by a device ramp again: AVFoundation moves the virtual triple camera inside one capture pipeline, so no input is ever swapped and the picture never goes black. The ramp lasts 0.50 s, which is 30 frames at 60 fps and 15 frames at 30 fps, exactly the fifteen to thirty frame transition that was requested, and a ramp in flight is continued toward the new target instead of being cancelled, which is what keeps dragging smooth. A drag that does not cross a switch point still writes the factor directly so the picture stays glued to the finger, and the readout, the lens name and the image all update live while the finger is down. The v20.1 change that routed crossings through the per frame ticker is removed entirely, because writing the factor frame by frame hard cuts the constituent and drops frames at that instant. Everything else is unchanged from v20.3: new and legacy zoom switches are mutually exclusive, legacy nonlinear zoom still leaves the virtual camera for physical cuts, moon white balance follows the measured light source, and the disc uses the measured centre and radius. Version 21.0 build 55.
           fi
           for file in "${FILES[@]}"; do
             for attempt in 1 2 3 4; do
-              if gh release upload v20.3 "$file" --repo "$GITHUB_REPOSITORY" --clobber; then
+              if gh release upload v21.0 "$file" --repo "$GITHUB_REPOSITORY" --clobber; then
                 break
               fi
               echo "upload retry $attempt for $file"
               sleep 10
             done
           done
-          gh release view v20.3 --repo "$GITHUB_REPOSITORY" --json url,assets
+          gh release view v21.0 --repo "$GITHUB_REPOSITORY" --json url,assets
 
