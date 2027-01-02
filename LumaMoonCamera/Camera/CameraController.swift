@@ -88,7 +88,7 @@ final class CameraController: NSObject, ObservableObject {
     /// 30× 门槛：低于它不接实时超清，省电也省热。
     static let realtimeSuperResZoomThreshold: CGFloat = 10
     /// 退出实时超清的倍率：比进入低 3×，避免在阈值上下来回蹭时反复重配会话。
-    static let realtimeSuperResExitZoomThreshold: CGFloat = 7
+    static let realtimeSuperResExitZoomThreshold: CGFloat = 9
     /// v11.2：防抖从 20× 下探到 5×——用户实测 5× 以上就"太抖"，
     /// 而 20× 门槛意味着 5×–19× 这一段完全没有传感器补偿，只有硬件 OIS。
     static let stabilizationZoomThreshold: CGFloat = 5
@@ -180,7 +180,6 @@ final class CameraController: NSObject, ObservableObject {
             start()
             return
         }
-        DispatchQueue.main.async { self.foregroundGestureGate = true }
         sessionQueue.async {
             if !self.session.isRunning {
                 self.session.startRunning()
@@ -189,11 +188,18 @@ final class CameraController: NSObject, ObservableObject {
             // 回来先把倍率重放一遍：预览层重连后 videoZoomFactor 可能停在旧的 constituent 上，
             // 不重放就会出现"回到 App 倍率是 30×，画面却是 1×"。
             self.resetZoomRequests()
-            // 回前台只把**当前这颗镜头**的因子写回去，绝不顺手换镜头：
-            // 以前这里调的是 setZoomInternal(publishUI: true)，而 publishUI 就是"强制落镜头"
-            // 的信号，于是每次从别的 App 切回来都会立刻重挂一次 constituent——那一下就是黑屏。
-            // 现在镜头保持不动，只恢复倍率；要换镜头等用户滑完/松手（foregroundGestureGate）。
             self.replayCurrentLensZoom()
+            // 再把"当前倍率对应的镜头与预览放大"重放一次（走迟滞，不强制换 constituent）。
+            // 用户报过"从别的 App 切回来必须滑一下、松手才恢复"——原因就是回前台只重放了
+            // videoZoomFactor，预览层的连接与几何却停在后台断开时的状态。这里补两件事：
+            // 重设预览连接与几何，稍后再补一次（AVFoundation 重排是异步的）。
+            self.setZoomInternal(max(0.5, self.lastRequestedDisplay), publishUI: false)
+            DispatchQueue.main.async {
+                self.previewView?.refreshPreviewConnection()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                    self.previewView?.resetPreviewGeometry()
+                }
+            }
             DispatchQueue.main.async { self.isSessionRunning = self.session.isRunning }
         }
     }
@@ -248,11 +254,6 @@ final class CameraController: NSObject, ObservableObject {
         let target = clampDisplayZoom(value)
         markZoomInteraction()
         if commit {
-            if Thread.isMainThread {
-                foregroundGestureGate = false
-            } else {
-                DispatchQueue.main.async { self.foregroundGestureGate = false }
-            }
             zoomLock.lock()
             pendingPublishUI = true
             zoomInterpTarget = target
@@ -270,16 +271,9 @@ final class CameraController: NSObject, ObservableObject {
             sessionQueue.asyncAfter(deadline: .now() + 0.016) { self.drainZoomRequests() }
             return
         }
-        // 门控只在主线程判（UI 手势都在主线程）；万一从别的队列调进来，按"不门控"处理，
-        // 避免为了读一个 Bool 去 main.sync 把自己堵死。
-        let gate = Thread.isMainThread ? foregroundGestureGate : false
-        if gate {
-            // 回前台第一下手势：只让读数跟着走，画面与镜头等松手一次性落定。
-            DispatchQueue.main.async {
-                if abs(self.displayZoom - target) > 0.0005 { self.displayZoom = target }
-            }
-            return
-        }
+        // 回前台后的第一下手势也照常生效：读数、镜头、画面一起跟手。
+        // （曾经有一版在这里用 foregroundGestureGate 拦第一下手势，用户的原话是
+        //  "从其他软件切回相机，必须左右滑完或者变焦轮盘完松手才切换焦段和镜头"，已废弃。）
         zoomLock.lock()
         let previous = lastRequestedDisplay
         zoomInterpTarget = target
@@ -352,8 +346,6 @@ final class CameraController: NSObject, ObservableObject {
         }
         return nil
     }
-
-    private var foregroundGestureGate = false
 
     /// 回到前台时的"只恢复倍率、不换镜头"重放。
     private func replayCurrentLensZoom() {
@@ -803,6 +795,20 @@ final class CameraController: NSObject, ObservableObject {
         if photoOutput.isAutoDeferredPhotoDeliverySupported {
             photoOutput.isAutoDeferredPhotoDeliveryEnabled = true
         }
+        // 视频输出**常驻挂载**。
+        //
+        // 以前它是按需挂/摘的（进 10× 开实时超清就 addOutput、退回 7× 就 removeOutput），
+        // 每挂一次、摘一次都是一次 session 重配，预览层跟着重排——用户报的
+        // "就算不切镜头也黑屏"、"滑到某个焦段画面闪一下"正是这条。
+        // 常驻之后，拖动/切焦段这条路径上再没有任何 beginConfiguration。
+        // 代价只是每帧把 CMSampleBuffer 交给 delegate 判一次 flag（不做处理就直接 return）。
+        if !videoOutputAttached, session.outputs.contains(videoOutput) == false,
+           session.canAddOutput(videoOutput) {
+            session.addOutput(videoOutput)
+            videoOutput.alwaysDiscardsLateVideoFrames = true
+            videoOutput.setSampleBufferDelegate(self, queue: videoQueue)
+            videoOutputAttached = true
+        }
         if let connection = photoOutput.connection(with: .video) {
             if connection.isVideoRotationAngleSupported(90) { connection.videoRotationAngle = 90 }
             if connection.isVideoStabilizationSupported {
@@ -1050,7 +1056,6 @@ final class CameraController: NSObject, ObservableObject {
             && displayZoom >= gate
             && isSessionRunning
             && !isCapturing
-            && !(isZoomInteracting && !realtimeSuperResActive)
         guard wants != realtimeSuperResActive else {
             if !wants { realtimeSuperResNote = "" }
             return
@@ -1070,7 +1075,8 @@ final class CameraController: NSObject, ObservableObject {
         // 与实时超清共用同一条 output，退出月亮模式时一起摘掉。
         let wantsProbe = mode == .moon && isSessionRunning && !isCapturing
         moonProbeFlag = wantsProbe
-        sessionQueue.async { self.setVideoOutputAttached(wants || wantsProbe) }
+        // 视频输出已常驻，这里不再增删 output（增删就是一次可见的黑屏），只改 flag。
+        _ = wantsProbe
     }
 
     /// 取景框上方胶囊的开关。
@@ -1132,8 +1138,11 @@ final class CameraController: NSObject, ObservableObject {
         lastRequestedDisplay = requested
         // 虚拟多摄的最小倍率是 1×（它自己的 1.0 就是主摄视野）：0.5–0.99 交给物理超广角，
         // 否则 0.5× 会被设备下限抬成 1×，看起来就是「0.5 倍没用、1 倍变成了 0.5 的画面」。
-        if requested >= 0.985,
-           sessionMode != .macro,
+        // v12.2：0.5×–0.98× 也必须走虚拟多摄。
+        // 之前这里卡了 `requested >= 0.985`，于是 0.5× 一到就退回物理超广角，
+        // 而 session 里挂着的是虚拟设备 → 一次 removeInput/addInput = 一次黑屏。
+        // 用户报的"0.5 倍也黑"、"就算不切镜头也黑屏"就是这条。
+        if sessionMode != .macro,
            CameraZoomMapping.usesVirtualCamera(nonlinear: tuning.nonlinearZoomEnabled,
                                                adaptive: tuning.adaptiveLensEnabled),
            let virtual = virtualDevice,

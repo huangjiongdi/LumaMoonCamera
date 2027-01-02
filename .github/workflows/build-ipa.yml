@@ -245,21 +245,21 @@ jobs:
           FILES=(artifacts/LumaMoonCamera-iPhone16ProMax.ipa artifacts/SHA256SUMS.txt artifacts/model-report.json)
           # 先建空的 release，再逐个 --clobber 上传：以前把三个文件和 create 放一起，
           # 大文件上传中途重试会撞 "ReleaseAsset.name already exists"（422）直接判负。
-          if ! gh release view v12.1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create v12.1 \
+          if ! gh release view v12.2 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create v12.2 \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
-              --title 'Luma Moon Camera v12.1' \
-              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v12.1 replaces the physical-lens zoom routing introduced in v12.0 with the virtual multi camera again, because every physical input swap needed removeInput plus addInput and that is a real 100 to 300 millisecond stream interruption, which is exactly the short black flash seen on every lens change. With the virtual multi camera the lens handoff happens inside one continuous pipeline, frames are never dropped, and there is no black frame at all. The two former objections are now solved by measurement rather than guessing: after the session starts, the app sets videoZoomFactor to 1.0, reads activePrimaryConstituentDevice.deviceType, and derives whether factor 1.0 is the ultra wide or the wide camera, so one times maps to the main camera with no manual base table; if the readout is not ready yet it retries up to three times. Constituent switching behaviour is restricted to video zoom changes so the system cannot silently swap the lens behind the chosen zoom. When the zoom factor reaches the device maximum the remaining magnification is carried by preview scaling and output cropping, so thirty times, fifty times and two hundred times no longer stop at the current lens. The status text now names the constituent that is actually active, read from the device, instead of inferring it from the zoom table. The black flash overlay used to mask the old input swap was removed. Version 12.1 build 45.'
+              --title 'Luma Moon Camera v12.2' \
+              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v12.2 fixes the remaining black frame on lens change. The 0.5 to 0.98 range used to fall back to the physical ultra wide camera while the session already held the virtual triple camera, so entering 0.5 caused one removeInput plus addInput, which is the 100 to 300 millisecond black flash. The whole zoom range now stays on the virtual triple camera: the lens handoff happens inside one continuous AVFoundation pipeline, no input is ever swapped while zooming, and the video data output is attached once and never removed, so no session reconfiguration happens on any zoom or mode change. Preview frame rate is raised to 60 fps where the format allows it, and a lens crossing is carried by a 0.40 second device ramp, which is 24 frames at 60 fps and 12 to 15 frames at 30 fps. Returning from another app replays the zoom, refreshes the preview connection and rebuilds the preview geometry, so the viewfinder is live immediately and a gesture acts from its first movement instead of waiting for finger up. Super moon now requires a white low chroma circular light source: a five step recognition sensitivity in settings controls luminance gate, allowed chroma, circularity, fill and white pixel ratio. A live badge in the lower left corner reads moon recognized when such a source is present; when it is absent the capture is saved as a normal photo and no texture is pasted. The moon is no longer upscaled at all: the black backdrop with the full disc is written at the captured resolution, and the disc center and radius come from the detected source so the pasted disc matches the position and size in frame. Realtime super resolution now switches on above ten times and off below nine times, judged on the current zoom while sliding. Version 12.2 build 48.'
           fi
           for file in "${FILES[@]}"; do
             for attempt in 1 2 3 4; do
-              if gh release upload v12.1 "$file" --repo "$GITHUB_REPOSITORY" --clobber; then
+              if gh release upload v12.2 "$file" --repo "$GITHUB_REPOSITORY" --clobber; then
                 break
               fi
               echo "upload retry $attempt for $file"
               sleep 10
             done
           done
-          gh release view v12.1 --repo "$GITHUB_REPOSITORY" --json url,assets
+          gh release view v12.2 --repo "$GITHUB_REPOSITORY" --json url,assets
 

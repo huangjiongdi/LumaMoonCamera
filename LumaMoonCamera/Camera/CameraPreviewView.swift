@@ -110,6 +110,25 @@ final class PreviewUIView: UIView {
         CATransaction.commit()
     }
 
+    /// 从后台回到前台时补一次连接设置。
+    ///
+    /// session 停过再启，`AVCaptureVideoPreviewLayer.connection` 会被 AVFoundation 重建，
+    /// 旧的旋转角不会自动带过来；同时 SwiftUI 那边因为缓存了 `appliedRotation` 不会重写。
+    /// 用户报的"从别的 App 切回相机，画面要滑一下才恢复"就是这个连接没重新接上。
+    func refreshPreviewConnection() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.refreshPreviewConnection() }
+            return
+        }
+        appliedRotation = .nan
+        if let connection = previewLayer.connection,
+           connection.isVideoRotationAngleSupported(90) {
+            connection.videoRotationAngle = 90
+            appliedRotation = 90
+        }
+        rebuildGeometry()
+    }
+
     /// 会话重配置、换 input、实时超清挂/摘输出之后都由主线程调一次：
     /// 这些动作会让 AVFoundation 重排预览层，不复位就会留下错位的 geometry。
     func resetPreviewGeometry() {
