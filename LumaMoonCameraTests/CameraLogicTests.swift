@@ -156,10 +156,17 @@ final class CameraLogicTests: XCTestCase {
 
     func testMoonFusionBoundsWorkingImageSize() throws {
         let fixture = try makeBandFixture(width: 2400, height: 1600, bandHeight: 400, dark: true)
-        let result = MoonProcessor().process(images: [fixture, fixture, fixture])
-        XCTAssertNotNil(result)
-        XCTAssertLessThanOrEqual(max(result?.image.width ?? .max, result?.image.height ?? .max), 2048)
-        XCTAssertFalse(result?.moonDetected ?? true)
+        // v12.1 起「识别后生成」认不出白色圆光源就**不合成**，直接返回 nil 交回普通照片路径
+        // （下层据此拍一张普通照片、左下角也不显示"已识别月亮"）。
+        XCTAssertNil(MoonProcessor().process(images: [fixture, fixture, fixture]),
+                     "没有白色圆光源时不该硬贴一个居中月亮")
+        // 同一条链路在「直接生成」下不出月亮，只做融合，用来看清融合工作图的上限。
+        let fused = MoonProcessor().process(images: [fixture, fixture, fixture],
+                                            synthesizeTexture: false,
+                                            generationMode: .direct)
+        XCTAssertNotNil(fused)
+        XCTAssertLessThanOrEqual(max(fused?.image.width ?? .max, fused?.image.height ?? .max), 2048)
+        XCTAssertFalse(fused?.moonDetected ?? true)
     }
 
     func testEveryBundledModelProcessesOneTileWhenAvailable() throws {
