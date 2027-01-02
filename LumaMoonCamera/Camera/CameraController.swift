@@ -331,6 +331,9 @@ final class CameraController: NSObject, ObservableObject {
         DispatchQueue.main.async {
             if abs(self.displayZoom - display) > 0.0005 { self.displayZoom = display }
             if self.activeLensDescription != desc { self.activeLensDescription = desc }
+            // 实时超清按"此刻滑到的焦段"实时开关（>10× 开、<9× 关），不等松手。
+            // 视频输出是常挂的，开关只切渲染，不动采样管线，所以拖动中切也不重配会话。
+            self.updateRealtimeSuperResIfNeeded()
         }
     }
 
