@@ -20,15 +20,15 @@ final class CameraLogicTests: XCTestCase {
         XCTAssertTrue(SuperResolutionModelDefinition.default.displayName.contains("Compact"))
         XCTAssertTrue(CaptureMode.moon.defaultModel.isGenerative)
         XCTAssertTrue(CaptureMode.moon.models.contains(where: { !$0.isGenerative }))
-        // v12.4 的排序契约：先速度、后效果。
-        // 同一档位内速度等级必须单调不升；全局第一条必须是最快档。
-        let speed = CaptureMode.photo.models.map { $0.speedRank }
-        XCTAssertEqual(speed.count, 60)
-        XCTAssertEqual(speed.first, 5)
+        // v20.0 的排序契约：先速度、后效果，按「极速 → 保真」分档拼接，档内速度不升。
+        let models = CaptureMode.photo.models
+        XCTAssertEqual(models.map { $0.lane }, ModelLane.allCases.flatMap { lane in
+            Array(repeating: lane, count: 10)
+        })
         for lane in ModelLane.allCases {
-            let laneSpeeds = CaptureMode.photo.models.filter { $0.lane == lane }.map { $0.speedRank }
+            let laneSpeeds = models.filter { $0.lane == lane }.map { $0.speedRank }
             for (index, rank) in laneSpeeds.enumerated() where index > 0 {
-                XCTAssertTrue(rank >= laneSpeeds[index - 1], "\(lane.title) 档内速度排序在 \(index) 处回退")
+                XCTAssertTrue(rank <= laneSpeeds[index - 1], "\(lane.title) 档内速度排序在 \(index) 处回退")
             }
         }
         // 六档都出现了，每档十款。

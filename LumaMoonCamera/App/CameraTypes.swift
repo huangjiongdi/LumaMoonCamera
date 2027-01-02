@@ -347,13 +347,23 @@ struct SuperResolutionModelDefinition: Identifiable, Hashable {
 
     /// 六模式 × 10 款。
     private static func laneModels(_ mode: CaptureMode) -> [SuperResolutionModelDefinition] {
+        // 档位顺序本身就是"由快到重"，档内再按速度 → 效果排一次。
+        //
+        // 不能把 60 条混在一起按 speedRank 全局排：不同档位用的预设不同（快速预设的
+        // speedRank 被 +1 抬过），混排会把"保真"档的条目插到"极速"档前面，用户看到的
+        // 排序就不再是"先速度后效果"。所以分档拼接，档内单独排序。
         var out: [SuperResolutionModelDefinition] = []
         for lane in ModelLane.allCases {
-            for spec in pick(lane) {
+            let picked = pick(lane).sorted { lhs, rhs in
+                if lhs.speed != rhs.speed { return lhs.speed > rhs.speed }
+                if lhs.detail != rhs.detail { return lhs.detail > rhs.detail }
+                return lhs.id < rhs.id
+            }
+            for spec in picked {
                 out.append(make(spec, preset: lane.preset, mode: mode, lane: lane))
             }
         }
-        return out.sorted(by: speedFirstSort)
+        return out
     }
 
     /// 拍照：6 个模式 × 各自 10 款 = 60 款，先速度后效果。
