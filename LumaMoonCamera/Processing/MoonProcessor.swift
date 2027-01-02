@@ -411,7 +411,16 @@ final class MoonProcessor {
             let saturation = (high - low) / high
             // 亮度也要够：白纸在暗处不是光源。
             let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
-            if saturation <= 0.24 && luminance >= 110 { white += 1 }
+            // v20.2：认的范围从"纯白"放宽到「暖黄 ~ 白」。
+            //
+            // 真实月亮在低空、有薄云、或者被路灯染过时，色温会偏暖：R ≥ G > B，
+            // 饱和度能到 0.3–0.5，按老判据(≤0.24)会被直接否掉，用户看到的就是
+            // "明明是个暖黄色的圆月却不认"。现在只排除两件事：
+            // ① 彩灯/霓虹那种高饱和的圆（saturation > 0.55）；
+            // ② 偏蓝偏冷的圆（蓝分量明显高于绿，那是路灯、显示屏、蓝天反射）。
+            // 暖黄、暖白、纯白、微冷的白都在范围内。
+            let blueNotDominant = b <= g * 1.04 + 6
+            if saturation <= 0.55, blueNotDominant, luminance >= 95 { white += 1 }
         }
         return Double(white) / Double(points.count)
     }
@@ -468,15 +477,15 @@ struct MoonDetectionThresholds {
     static func forSensitivity(_ raw: Int) -> MoonDetectionThresholds {
         switch min(5, max(1, raw)) {
         case 1: return MoonDetectionThresholds(luminance: 190, chroma: 60, fillMin: 0.34,
-                                               aspectLow: 0.70, aspectHigh: 1.43, whiteRatio: 0.72)
+                                               aspectLow: 0.70, aspectHigh: 1.43, whiteRatio: 0.62)
         case 2: return MoonDetectionThresholds(luminance: 175, chroma: 80, fillMin: 0.30,
-                                               aspectLow: 0.62, aspectHigh: 1.61, whiteRatio: 0.62)
+                                               aspectLow: 0.62, aspectHigh: 1.61, whiteRatio: 0.54)
         case 3: return MoonDetectionThresholds(luminance: 160, chroma: 105, fillMin: 0.27,
-                                               aspectLow: 0.55, aspectHigh: 1.82, whiteRatio: 0.52)
+                                               aspectLow: 0.55, aspectHigh: 1.82, whiteRatio: 0.46)
         case 4: return MoonDetectionThresholds(luminance: 145, chroma: 130, fillMin: 0.23,
-                                               aspectLow: 0.48, aspectHigh: 2.08, whiteRatio: 0.42)
+                                               aspectLow: 0.48, aspectHigh: 2.08, whiteRatio: 0.36)
         default: return MoonDetectionThresholds(luminance: 128, chroma: 165, fillMin: 0.18,
-                                                aspectLow: 0.40, aspectHigh: 2.50, whiteRatio: 0.30)
+                                                aspectLow: 0.40, aspectHigh: 2.50, whiteRatio: 0.26)
         }
     }
 }
