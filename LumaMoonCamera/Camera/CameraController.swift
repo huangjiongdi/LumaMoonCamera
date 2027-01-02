@@ -978,12 +978,19 @@ final class CameraController: NSObject, ObservableObject {
         return rotationCoordinator?.videoRotationAngleForHorizonLevelCapture ?? Self.fallbackRotationAngle()
     }
 
-    /// 预览方向角（主线程）：横持手机是 0/180，竖持是 90/270。
-    /// 以前预览连接被写死 90°，横拍或系统改姿态后画面会转 90°——这里改成按设备算。
+    /// 预览方向角（主线程）：只跟"设备姿态"走，不跟"地平线"走。
+    ///
+    /// 之前这里取 `videoRotationAngleForHorizonLevelPreview`：它会为了把地平线拉平
+    /// 输出一个任意角度，而 10× 以上切到长焦 constituent 后这个角会突然跳到 0/180，
+    /// 竖着的取景框里画面就整幅转了 90°。拍照那一刻连接被写死 90°，所以按下快门
+    /// 看起来又正常，处理完回到预览又转回来——用户报的"10 倍之后突然旋转 90°、
+    /// 拍照时恢复、处理完又回去"整条链都在这里。
+    ///
+    /// 预览只认屏幕姿态（横持 0/180、竖持 90），与长焦、倍率、镜头都无关；
+    /// 成片画幅仍由 `currentCaptureAngle()` 的 RotationCoordinator 决定，两边不冲突。
     func previewRotationAngle() -> CGFloat? {
         guard Thread.isMainThread else { return nil }
-        rebuildRotationCoordinatorIfNeeded()
-        return rotationCoordinator?.videoRotationAngleForHorizonLevelPreview
+        return Self.fallbackRotationAngle()
     }
 
     private func rebuildRotationCoordinatorIfNeeded() {
@@ -1396,6 +1403,28 @@ final class CameraController: NSObject, ObservableObject {
     /// 切换非线性变焦：一定会重启会话并重新加载相机设备（虚拟多摄 ↔ 物理三镜头）。
     /// 设置页开关：极致防抖是"即时生效"的，不需要重启会话——它只是开始/停止读传感器。
     /// 回退 1.0.1 防抖：只切换策略，不动采集管线；开着的时候不推预览层、不开传感器补偿。
+    /// 月亮「AI 超清」与「随机清晰度」互斥：两者都改母版的放大/锐化，同时开互相打架。
+    /// 打开一个就把另一个关掉，保证开关不是空壳。
+    func setMoonSuperResolution(_ on: Bool) {
+        guard tuning.moonSuperResolution != on else { return }
+        tuning.moonSuperResolution = on
+        if on { tuning.moonRandomClarity = false }
+        persistSettings()
+        statusMessage = on
+            ? "月亮 AI 超清已开（随机清晰度已自动关闭）：合成后继续超分，边长封顶 2 倍"
+            : "月亮 AI 超清已关：黑底贴母版，按拍摄分辨率直接出片"
+    }
+
+    func setMoonRandomClarity(_ on: Bool) {
+        guard tuning.moonRandomClarity != on else { return }
+        tuning.moonRandomClarity = on
+        if on { tuning.moonSuperResolution = false }
+        persistSettings()
+        statusMessage = on
+            ? "月亮随机清晰度已开（AI 超清已自动关闭）：每张在母版 75%–200% 之间随机"
+            : "月亮随机清晰度已关：固定 100% 母版原样，不再锐化也不再软化"
+    }
+
     /// 直方图开关：只置标志位，采集管线不动，开与关都不重配会话、不黑屏。
     func setHistogramEnabled(_ on: Bool) {
         let changed = tuning.showHistogram != on

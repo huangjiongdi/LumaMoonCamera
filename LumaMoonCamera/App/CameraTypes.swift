@@ -424,18 +424,22 @@ enum MoonGenerationMode: String, CaseIterable, Identifiable, Codable {
 enum MoonClarity: String, CaseIterable, Identifiable, Codable {
     case standard
     case ultra
+    /// 极清：第三张母版（用户提供的 3240 方图），纹理最密、对比最强。
+    case extreme
 
     var id: String { rawValue }
     var title: String {
         switch self {
         case .standard: return "标准"
         case .ultra: return "超高清"
+        case .extreme: return "极清"
         }
     }
     var detail: String {
         switch self {
         case .standard: return "内置标准月面母版，质感柔、颗粒轻，随手拍最自然"
         case .ultra: return "内置超高清月面母版，月海与环形山壁更密更硬，成片最锐"
+        case .extreme: return "内置极清母版，环形山壁与辐射纹最密，最经得起放大看"
         }
     }
     /// 内置 PNG 的文件名（Resources/Moon 下）。
@@ -443,6 +447,7 @@ enum MoonClarity: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .standard: return "moonStandard"
         case .ultra: return "moonUltra"
+        case .extreme: return "moonExtreme"
         }
     }
     /// 贴图 → 亮度的对比拉伸窗口：低端、跨度、gamma。
@@ -450,6 +455,7 @@ enum MoonClarity: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .standard: return (0.05, 0.72, 0.80)
         case .ultra: return (0.08, 0.66, 0.70)
+        case .extreme: return (0.07, 0.70, 0.66)
         }
     }
 }

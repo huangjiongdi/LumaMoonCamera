@@ -50,7 +50,7 @@ actor PhotoProcessor {
             // 每次拍月亮的两处随机：整盘白平衡 ±10（偏暖/偏冷），以及清晰度 75%–200%。
             // 两个开关默认都关——关掉就是中性 + 200%，只有用户自己打开才会随机。
             let wbShift = options.tuning.moonRandomWhiteBalance ? Double.random(in: -10...10) : 0
-            let clarityScale = options.tuning.moonRandomClarity ? Double.random(in: 0.75...2.0) : 2.0
+            let clarityScale = options.tuning.moonRandomClarity ? Double.random(in: 0.75...2.0) : 1.0
             moonMeta = MoonShotMeta(whiteBalanceShift: wbShift, clarityScale: clarityScale)
             if let moon = moonProcessor.process(images: frames, priority: options.moonPhasePriority,
                                                 clarity: options.tuning.moonClarity,

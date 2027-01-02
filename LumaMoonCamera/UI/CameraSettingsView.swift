@@ -312,9 +312,11 @@ struct CameraSettingsView: View {
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
-                        Toggle("AI 超清（关＝直接黑底 + 内置月面，不放大）",
-                           isOn: $camera.tuning.moonSuperResolution)
-                    Text("关：合成图按拍摄分辨率直接出片，黑底上就是那张内置满月，不再放大、不再二次锐化。开：在合成图上继续跑 AI 超分（边长仍封顶 2 倍）。")
+                        Toggle("AI 超清（关＝直接黑底 + 内置月面，不放大）", isOn: Binding(
+                            get: { camera.tuning.moonSuperResolution },
+                            set: { camera.setMoonSuperResolution($0) }
+                        ))
+                    Text("关（默认）：黑底 + 内置满月直接铺在原图月亮或圆形光源的位置上，大小与位置都照原图，按拍摄分辨率出片，不放大、不二次锐化。开：合成图上继续跑 AI 超分（边长仍封顶 2 倍）。与「随机清晰度」互斥——开这个会自动关掉那个。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -327,7 +329,7 @@ struct CameraSettingsView: View {
                             }
                         }
                         .pickerStyle(.segmented)
-                        Text("两档用的是两张不同的内置月面母版，不是同一张图改滑杆。标准：柔和、颗粒轻，随手拍最自然；超高清：月海与环形山壁更密更硬，成片最锐。当前：\(camera.tuning.moonClarity.title)——\(camera.tuning.moonClarity.detail)。")
+                        Text("三档用的是三张不同的内置月面母版，不是同一张图改滑杆。标准：柔和、颗粒轻，随手拍最自然；超高清：月海与环形山壁更密更硬；极清：辐射纹与环形山壁最密，最经得起放大看。当前：\(camera.tuning.moonClarity.title)——\(camera.tuning.moonClarity.detail)。")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -362,7 +364,14 @@ struct CameraSettingsView: View {
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
-                        Toggle("随机清晰度（母版的 75%–200%）", isOn: $camera.tuning.moonRandomClarity)
+                        Toggle("随机清晰度（母版的 75%–200%）", isOn: Binding(
+                            get: { camera.tuning.moonRandomClarity },
+                            set: { camera.setMoonRandomClarity($0) }
+                        ))
+                        Text("关（默认）：固定 100%，母版原样，既不锐化也不软化。开：每张在 75%–200% 之间随机（压画质/提画质）。与「AI 超清」互斥——开这个会自动关掉那个。")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                         Text("打开后每次成片的清晰度在母版 75%–200% 之间随机：低于 100% 先把母版做盒式软化（压画质），高于 100% 用 unsharp 加强细节与对比（提画质），锐化强度也跟着这一档缩放。关掉就是固定 200%。母版本身只有 1024，200% 是锐化与对比换来的观感，不是真多出像素。")
                             .font(.caption2)
                             .foregroundStyle(.secondary)

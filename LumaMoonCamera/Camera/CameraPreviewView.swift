@@ -1,5 +1,7 @@
 import SwiftUI
 import AVFoundation
+import CoreImage
+import ImageIO
 
 /// 预览层仿射变换的纯数学部分：抽出来才能写单元测试。
 ///
@@ -208,7 +210,13 @@ final class PreviewUIView: UIView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if let cgImage = image?.cgImage {
-            enhanceLayer.contents = cgImage
+            // 实时超清的增强图来自 CMSampleBuffer，方向是**传感器原始方向**（横），
+            // 而预览层靠 connection 的 videoRotationAngle 自己转 90°。直接把未旋转的
+            // 增强图铺到 enhanceLayer 上，就等于在原画面上盖了一张横版图——
+            // 用户看到的"10× 以后画面突然转 90°"就是它：10× 是实时超清的开关门槛，
+            // 按下快门时 wants=false 图被清掉，所以那一刻画面又"正常"，处理完再盖回来。
+            let oriented = Self.oriented(cgImage, angle: appliedRotation)
+            enhanceLayer.contents = oriented
             enhanceLayer.opacity = 1
         } else {
             enhanceLayer.contents = nil
@@ -216,6 +224,27 @@ final class PreviewUIView: UIView {
         }
         CATransaction.commit()
     }
+
+    /// 把增强图旋到与预览一致的朝向。GPU 上一次 90° 变换对小尺寸增强图很便宜，
+    /// 而且只在实时超清出帧时才做（约 10 帧/秒），不影响拖动帧率。
+    private static func oriented(_ image: CGImage, angle: CGFloat) -> CGImage {
+        guard angle.isFinite else { return image }
+        let normalized = ((Int(angle.rounded()) % 360) + 360) % 360
+        guard normalized != 0 else { return image }
+        let orientation: CGImagePropertyOrientation
+        switch normalized {
+        case 90: orientation = .right
+        case 180: orientation = .down
+        case 270: orientation = .left
+        default: return image
+        }
+        let ci = CIImage(cgImage: image).oriented(orientation)
+        let extent = ci.extent.integral
+        guard let out = sharedContext.createCGImage(ci, from: extent) else { return image }
+        return out
+    }
+
+    private static let sharedContext = CIContext(options: [.cacheIntermediates: false])
 }
 
 struct CameraPreviewView: UIViewRepresentable {
