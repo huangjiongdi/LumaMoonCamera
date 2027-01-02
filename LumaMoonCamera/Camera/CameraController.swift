@@ -1545,15 +1545,15 @@ final class CameraController: NSObject, ObservableObject {
         guard tuning.nonlinearZoomEnabled != enabled else { return }
         tuning.nonlinearZoomEnabled = enabled
         persistSettings()
-        let stillVirtual = CameraZoomMapping.usesVirtualCamera(nonlinear: tuning.nonlinearZoomEnabled,
-                                                             adaptive: tuning.adaptiveLensEnabled)
-        reloadCameraInput(
-            startingMessage: stillVirtual ? "正在接入虚拟多摄，重新加载相机…" : "正在切回分段镜头，重新加载相机…",
-            doneMessage: enabled
-                ? "非线性变焦已开启：整机接入虚拟多摄，0.5×–300× 连续推近"
-                : (stillVirtual ? "非线性变焦已关闭：改由自适应镜头按距离直切镜头"
-                                : "已关闭非线性变焦：按倍率锁定单镜头")
-        )
+        // 虚拟多摄现在是常驻的：四个开关组合都接同一颗设备，切换开关只改平滑策略。
+        // 原来这里会 reload 会话（约一秒黑屏），纯粹是白屏——用户抱怨"黑屏"有一份就是它。
+        sessionQueue.async {
+            self.resetZoomRequests()
+            self.publishZoomState()
+        }
+        statusMessage = enabled
+            ? "非线性变焦已开启：整机接入虚拟多摄，0.5×–300× 连续推近"
+            : "非线性变焦已关闭：镜头按倍率与距离直切，倍率仍然连续"
     }
 
     /// 切换自适应镜头：同样重启会话；打开后由系统按光线/对焦距离挑镜头，
@@ -1562,17 +1562,14 @@ final class CameraController: NSObject, ObservableObject {
         guard tuning.adaptiveLensEnabled != enabled else { return }
         tuning.adaptiveLensEnabled = enabled
         persistSettings()
-        let stillVirtual = CameraZoomMapping.usesVirtualCamera(nonlinear: tuning.nonlinearZoomEnabled,
-                                                             adaptive: tuning.adaptiveLensEnabled)
-        reloadCameraInput(
-            startingMessage: stillVirtual ? "正在接入虚拟多摄，重新加载相机…" : "正在切回分段镜头，重新加载相机…",
-            // 诚实的提示：非线性变焦优先级更高，两个都开时走虚拟多摄，自适应不再按距离直切。
-            doneMessage: enabled
-                ? (stillVirtual ? "自适应镜头已开启，但非线性变焦也在开：实际仍走虚拟多摄连续推近"
-                                : "自适应镜头已开启：按对焦距离直接切换三颗物理镜头")
-                : (stillVirtual ? "自适应镜头已关闭：非线性变焦继续平滑交接"
-                                : "已关闭自适应镜头：按倍率锁定单镜头")
-        )
+        // 同上：不再重配会话，开关即时生效、不黑屏。
+        sessionQueue.async {
+            self.resetZoomRequests()
+            self.publishZoomState()
+        }
+        statusMessage = enabled
+            ? "自适应镜头已开启：按对焦距离挑选镜头，交接仍走同一条管线"
+            : "自适应镜头已关闭：镜头只由倍率决定，倍率依旧连续"
     }
 
     /// 解开旧输入 → 重新发现设备 → 重新配置 → 启动 → 恢复倍率。两个平滑开关共用这一条路径。
