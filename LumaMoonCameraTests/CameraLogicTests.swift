@@ -1122,6 +1122,7 @@ final class AdaptiveLensTests: XCTestCase {
         XCTAssertEqual(VirtualZoomMath.factor(forDisplay: 0.5, base: 1, floor: 1, cap: 123), 1, accuracy: 0.0001,
                        "base=1 的机器没有 0.5× 光学底座，设备下限会兜到 1.0")
     }
+}
 
 /// v9.0：非线性变焦 / 自适应镜头两个开关，以及自适应镜头的远近矩阵。
 final class ZoomRoutingTests: XCTestCase {

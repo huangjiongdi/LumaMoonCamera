@@ -1298,11 +1298,12 @@ final class CameraController: NSObject, ObservableObject {
         do {
             try device.lockForConfiguration()
             device.videoZoomFactor = 1.0
-            let active = device.activePrimaryConstituentDevice.deviceType
-            let usable = active == .builtInWideAngleCamera || active == .builtInUltraWideCamera
-            virtualBaseStored = (active == .builtInWideAngleCamera) ? 1 : 2
-            if !usable {
-                // 还没就绪（读回的不是真实 constituent），恢复后稍后再试。
+            let constituent = device.activePrimaryConstituentDevice?.deviceType
+            let usable = constituent == .builtInWideAngleCamera || constituent == .builtInUltraWideCamera
+            if let constituent, usable {
+                virtualBaseStored = (constituent == .builtInWideAngleCamera) ? 1 : 2
+            } else {
+                // 还没就绪（读回 nil 或不是真实 constituent），恢复后稍后再试。
                 device.videoZoomFactor = max(device.minAvailableVideoZoomFactor,
                                              min(device.maxAvailableVideoZoomFactor, saved))
                 device.unlockForConfiguration()
@@ -1371,7 +1372,8 @@ final class CameraController: NSObject, ObservableObject {
             if abs(self.extraDigitalCrop - extraCrop) > 0.01 { self.extraDigitalCrop = extraCrop }
             // 文案按设备**当前真正在用的 constituent** 写，不按倍率表推算——
             // 用户要的是"每个镜头都真的在干活"，显示必须跟硬件一致。
-            let desc = "\(Self.constituentName(device.activePrimaryConstituentDevice.deviceType)) \(String(format: "%.1f", requested))×"
+            let activeType = device.activePrimaryConstituentDevice?.deviceType ?? .builtInWideAngleCamera
+            let desc = "\(Self.constituentName(activeType)) \(String(format: "%.1f", requested))×"
             if self.activeLensDescription != desc { self.activeLensDescription = desc }
             if self.nativeLensConfirmed != true { self.nativeLensConfirmed = true }
             if self.samplingLabel != sampling { self.samplingLabel = sampling }
