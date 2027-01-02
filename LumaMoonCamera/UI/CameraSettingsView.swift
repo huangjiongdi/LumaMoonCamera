@@ -87,6 +87,14 @@ struct CameraSettingsView: View {
                         .foregroundStyle(.secondary)
                 }
 
+                Section("AI 超清 · 总开关") {
+                    Toggle("启用 AI 超清", isOn: $camera.tuning.aiSuperResolutionEnabled)
+                    Text("开（默认）：所有模式都按当前选择的模型做 AI 超清，再把结果放大到输出分辨率。关：整条超分链直接跳过，不跑任何模型、不做任何放大，保存的就是这一次实拍融合出来的传感器原图（12MP 档约 4032×3024），画质由硬件和光线决定，不再有模型推测出来的细节。这一项与月亮页的「AI 超清」互不覆盖：总开关关掉时，月亮合成图也不会再超清。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
                 Section("锐化去噪 · 强度调节") {
                     Toggle("锐化去噪（降噪 → 边缘锐化 → AI 超清）", isOn: $camera.tuning.sharpDenoiseEnabled)
                     Slider(value: $camera.tuning.noiseReduction, in: 0...1) {

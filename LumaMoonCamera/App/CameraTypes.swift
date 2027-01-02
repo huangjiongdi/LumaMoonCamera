@@ -643,6 +643,10 @@ struct CaptureTuning: Equatable, Codable {
     ///
     /// 关（默认）：黑底 + 内置月面母版，按拍摄分辨率直接出片，不再放大、不再二次锐化；
     /// 开：在合成图上继续跑 AI 超分（仍按 2 倍边长封顶）。
+    /// 全局 AI 超清总开关。关掉＝这张照片不做任何 AI 超分、不放大、不做超清后的锐化，
+    /// 直接把传感器拍到的原图存下来（分辨率就是实拍分辨率）。
+    var aiSuperResolutionEnabled: Bool = true
+    /// 月亮模式专用的超清开关（只在 AI 超清开的前提下才有意义）。
     var moonSuperResolution: Bool = false
     /// 取景框右上角的实时亮度直方图（小图，不出预览框）。
     var showHistogram: Bool = true
@@ -689,6 +693,7 @@ struct CaptureTuning: Equatable, Codable {
          legacyStabilization: Bool = false,
          legacyAdaptiveLens: Bool = false,
          legacyNonlinearZoom: Bool = false,
+         aiSuperResolutionEnabled: Bool = true,
          moonSuperResolution: Bool = false,
          showHistogram: Bool = true) {
         self.exposureBias = exposureBias
@@ -728,6 +733,7 @@ struct CaptureTuning: Equatable, Codable {
         self.legacyStabilization = legacyStabilization
         self.legacyAdaptiveLens = legacyAdaptiveLens
         self.legacyNonlinearZoom = legacyNonlinearZoom
+        self.aiSuperResolutionEnabled = aiSuperResolutionEnabled
         self.moonSuperResolution = moonSuperResolution
         self.showHistogram = showHistogram
     }
@@ -746,7 +752,7 @@ extension CaptureTuning {
         case moonGenerationMode, moonRandomWhiteBalance, moonRandomClarity
         case moonRecognitionSensitivity
         case detailMixLevel, moonPhasePriority, stabilizationLevel, legacyStabilization, showHistogram
-        case legacyAdaptiveLens, legacyNonlinearZoom, moonSuperResolution
+        case legacyAdaptiveLens, legacyNonlinearZoom, aiSuperResolutionEnabled, moonSuperResolution
     }
 
     /// 兼容旧版本落盘的设置：缺字段（比如 v2.2 新加的边缘锐化）不抛错，按默认值补齐，
@@ -801,6 +807,7 @@ extension CaptureTuning {
         legacyStabilization = flag(.legacyStabilization, base.legacyStabilization)
         legacyAdaptiveLens = flag(.legacyAdaptiveLens, base.legacyAdaptiveLens)
         legacyNonlinearZoom = flag(.legacyNonlinearZoom, base.legacyNonlinearZoom)
+        aiSuperResolutionEnabled = flag(.aiSuperResolutionEnabled, base.aiSuperResolutionEnabled)
         moonSuperResolution = flag(.moonSuperResolution, base.moonSuperResolution)
         showHistogram = flag(.showHistogram, base.showHistogram)
         let clarityRaw = (try? container.decodeIfPresent(String.self, forKey: .moonClarity)) ?? nil
@@ -849,6 +856,7 @@ extension CaptureTuning {
         try container.encode(legacyStabilization, forKey: .legacyStabilization)
         try container.encode(legacyAdaptiveLens, forKey: .legacyAdaptiveLens)
         try container.encode(legacyNonlinearZoom, forKey: .legacyNonlinearZoom)
+        try container.encode(aiSuperResolutionEnabled, forKey: .aiSuperResolutionEnabled)
         try container.encode(moonSuperResolution, forKey: .moonSuperResolution)
         try container.encode(showHistogram, forKey: .showHistogram)
         try container.encode(moonGenerationMode.rawValue, forKey: .moonGenerationMode)
