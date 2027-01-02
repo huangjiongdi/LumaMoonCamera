@@ -180,6 +180,9 @@ final class CameraController: NSObject, ObservableObject {
             start()
             return
         }
+        zoomLock.lock()
+        foregroundGate = true
+        zoomLock.unlock()
         sessionQueue.async {
             if !self.session.isRunning {
                 self.session.startRunning()
@@ -255,6 +258,7 @@ final class CameraController: NSObject, ObservableObject {
         markZoomInteraction()
         if commit {
             zoomLock.lock()
+            foregroundGate = false
             pendingPublishUI = true
             zoomInterpTarget = target
             let shouldSchedule = zoomRequests.enqueue(target)
@@ -276,8 +280,21 @@ final class CameraController: NSObject, ObservableObject {
         //  "从其他软件切回相机，必须左右滑完或者变焦轮盘完松手才切换焦段和镜头"，已废弃。）
         zoomLock.lock()
         let previous = lastRequestedDisplay
+        let gated = foregroundGate
         zoomInterpTarget = target
         zoomLock.unlock()
+        if gated {
+            // 回前台第一下手势：只跟读数，画面与 constituent 一律不动，松手那一下才落定。
+            if Thread.isMainThread {
+                if abs(displayZoom - target) > 0.0005 { displayZoom = target }
+            } else {
+                DispatchQueue.main.async {
+                    if abs(self.displayZoom - target) > 0.0005 { self.displayZoom = target }
+                }
+            }
+            sessionQueue.async { self.publishDraggingReadout(target) }
+            return
+        }
         // 拖动：小幅变化**直写设备**，不做插值。
         //
         // 之前每个拖动采样都启动指数插值（时间常数 55ms），手指快速扫过 5×→100× 时
@@ -294,7 +311,26 @@ final class CameraController: NSObject, ObservableObject {
                 self.stopZoomTicker()
                 self.zoomInterpApplied = target
                 self.setZoomInternal(target, publishUI: false)
+                // 胶囊上的「镜头 + 倍数」必须跟手：publishUI=false 时界面是不刷的，
+                // 这里单独补一次节流读数，长按滑动和轮盘拖动时数字都实时变。
+                self.publishDraggingReadout(target)
             }
+        }
+    }
+
+    /// 拖动/门控期间刷新胶囊读数：镜头名取硬件**当前真正在用的 constituent**，倍数取手指目标。
+    private func publishDraggingReadout(_ display: CGFloat) {
+        dispatchPrecondition(condition: .onQueue(sessionQueue))
+        let now = CACurrentMediaTime()
+        if now - lastReadoutAt < 0.05 { return }
+        lastReadoutAt = now
+        let device = videoDeviceInput?.device
+        let activeType = device.flatMap { Self.activeConstituentType(of: $0) }
+        let name = activeType.map { Self.constituentName($0) } ?? ZoomLens.lens(forDisplay: display).title
+        let desc = "\(name) \(String(format: "%.1f", display))×"
+        DispatchQueue.main.async {
+            if abs(self.displayZoom - display) > 0.0005 { self.displayZoom = display }
+            if self.activeLensDescription != desc { self.activeLensDescription = desc }
         }
     }
 
@@ -323,6 +359,13 @@ final class CameraController: NSObject, ObservableObject {
     private var zoomInterpTarget: CGFloat = 1
     private var zoomInterpApplied: CGFloat = 1
     private var zoomTicker: DispatchSourceTimer?
+
+    /// 从别的 App 切回相机后的第一次手势：滑动只跟读数，松手才落镜头与倍率。
+    /// 用户原话「每次只要从其他软件切回相机，必须要左右滑完或者变焦轮盘完松手才切换焦段和镜头」。
+    /// 刚回前台预览层刚重连、主用 constituent 还在跳，这时候跟手连续换 constituent 会闪一下。
+    private var foregroundGate = false
+    /// 拖动中刷新胶囊读数的节流时间戳（1/20 秒一次足够肉眼跟手）。
+    private var lastReadoutAt: CFTimeInterval = 0
 
     /// 从别的 App 切回相机后的第一次手势：滑动过程只跟读数，松手才真正落镜头与倍率。
     ///

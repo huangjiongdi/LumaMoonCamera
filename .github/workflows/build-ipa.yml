@@ -245,21 +245,21 @@ jobs:
           FILES=(artifacts/LumaMoonCamera-iPhone16ProMax.ipa artifacts/SHA256SUMS.txt artifacts/model-report.json)
           # 先建空的 release，再逐个 --clobber 上传：以前把三个文件和 create 放一起，
           # 大文件上传中途重试会撞 "ReleaseAsset.name already exists"（422）直接判负。
-          if ! gh release view v12.2 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create v12.2 \
+          if ! gh release view v12.3 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create v12.3 \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
-              --title 'Luma Moon Camera v12.2' \
-              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v12.2 fixes the remaining black frame on lens change. The 0.5 to 0.98 range used to fall back to the physical ultra wide camera while the session already held the virtual triple camera, so entering 0.5 caused one removeInput plus addInput, which is the 100 to 300 millisecond black flash. The whole zoom range now stays on the virtual triple camera: the lens handoff happens inside one continuous AVFoundation pipeline, no input is ever swapped while zooming, and the video data output is attached once and never removed, so no session reconfiguration happens on any zoom or mode change. Preview frame rate is raised to 60 fps where the format allows it, and a lens crossing is carried by a 0.40 second device ramp, which is 24 frames at 60 fps and 12 to 15 frames at 30 fps. Returning from another app replays the zoom, refreshes the preview connection and rebuilds the preview geometry, so the viewfinder is live immediately and a gesture acts from its first movement instead of waiting for finger up. Super moon now requires a white low chroma circular light source: a five step recognition sensitivity in settings controls luminance gate, allowed chroma, circularity, fill and white pixel ratio. A live badge in the lower left corner reads moon recognized when such a source is present; when it is absent the capture is saved as a normal photo and no texture is pasted. The moon is no longer upscaled at all: the black backdrop with the full disc is written at the captured resolution, and the disc center and radius come from the detected source so the pasted disc matches the position and size in frame. Realtime super resolution now switches on above ten times and off below nine times, judged on the current zoom while sliding. Version 12.2 build 48.'
+              --title 'Luma Moon Camera v12.3' \
+              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v12.3 keeps the whole zoom range on the virtual triple camera so no capture input is ever swapped while zooming, and it adds the foreground gesture gate the user asked for: right after returning from another app the first swipe or wheel drag only moves the readout, and the lens and factor are committed on finger up, so the viewfinder never resets under the finger. The lens and zoom readout on the capsule now updates live during the drag instead of only after release, sampled twenty times a second from the constituent the hardware is actually using. Lens crossings are carried by a 0.40 second device ramp on a 60 fps preview format, which is 24 frames, and no black flash overlay is used. Super moon requires a white low chroma circular light source, five step recognition sensitivity in settings, a lower left badge that reads moon recognized, and a normal photo when no such source is found. The moon is written at capture resolution with no upscaling, and the disc center and radius come from the detected source so position and size match the frame. Realtime super resolution switches on above ten times and off below nine. Version 12.3 build 49.' \
           fi
           for file in "${FILES[@]}"; do
             for attempt in 1 2 3 4; do
-              if gh release upload v12.2 "$file" --repo "$GITHUB_REPOSITORY" --clobber; then
+              if gh release upload v12.3 "$file" --repo "$GITHUB_REPOSITORY" --clobber; then
                 break
               fi
               echo "upload retry $attempt for $file"
               sleep 10
             done
           done
-          gh release view v12.2 --repo "$GITHUB_REPOSITORY" --json url,assets
+          gh release view v12.3 --repo "$GITHUB_REPOSITORY" --json url,assets
 
