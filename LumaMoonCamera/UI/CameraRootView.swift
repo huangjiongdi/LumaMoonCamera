@@ -10,8 +10,6 @@ struct CameraRootView: View {
     @StateObject private var zoomDriver = ZoomDriver()
     @State private var showGallery = false
     @State private var showLevel = false
-    /// 换镜头那一下的过渡遮罩透明度：从 0 快速升到 0.55 再落回 0，总时长约 120ms。
-    @State private var lensSwitchShade: Double = 0
 
     var body: some View {
         ZStack {
@@ -38,12 +36,6 @@ struct CameraRootView: View {
         .onChange(of: camera.mode) { _ in
             zoomRingExpanded = false
             zoomHoldActive = false
-        }
-        .onChange(of: camera.lensSwitchToken) { _ in
-            withAnimation(.easeOut(duration: 0.05)) { lensSwitchShade = 0.55 }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
-                withAnimation(.easeIn(duration: 0.08)) { lensSwitchShade = 0 }
-            }
         }
     }
 
@@ -201,12 +193,6 @@ struct CameraRootView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .padding(10)
                 .allowsHitTesting(false)
-
-            // 换镜头过渡：自适应镜头单独打开时是直接换 input，闪一下比"抽帧"体面。
-            Color.black
-                .opacity(lensSwitchShade)
-                .allowsHitTesting(false)
-                .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
 
             if camera.mode == .moon {
                 Text("5×–200× 长焦裁切 · 3 帧按圆形光源圆心对齐 · 满月贴图 + 环形山锐化")

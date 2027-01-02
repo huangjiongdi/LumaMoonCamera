@@ -1092,27 +1092,46 @@ final class AdaptiveLensTests: XCTestCase {
         XCTAssertFalse(try JSONDecoder().decode(CaptureTuning.self, from: stripped).adaptiveLensEnabled)
     }
 
-    func testVirtualCameraIsNeverUsedInV12() {
-        // v12.0：虚拟多摄彻底退场。它猜不准 base（1× 落到超广角）、又会在设备上限处停住倍率，
-        // 这两条都被用户实测点出来了。现在四种开关组合一律走物理镜头。
-        XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: false, adaptive: false),
-                       "两个都关：只连物理镜头，按倍率分段锁定")
-        XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: false),
-                       "非线性变焦不再换设备类型，只表示连续数字变焦")
-        XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: false, adaptive: true),
-                       "自适应要按距离强制指定物理镜头，虚拟多摄落不了地")
-        XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: true))
+    func testVirtualCameraIsUsedInV121() {
+        // v12.1：改回虚拟多摄。上一版的物理切换每次都要 removeInput + addInput，
+        // 真机上是 100–300ms 断流（"每次切换镜头都短暂黑屏"）；虚拟多摄的镜头交接
+        // 发生在同一条管线内部，帧不断。基准改由 calibrateVirtualBaseIfNeeded 实测，
+        // 触顶差额仍交给预览放大与成片裁切，所以旧的两个毛病不再成立。
+        XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: false, adaptive: false))
+        XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: false))
+        XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: false, adaptive: true))
+        XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: true))
     }
-}
+
+    func testVirtualBaseMapsOneXToTheWideCamera() {
+        // base=2（1.0 = 超广角视野）：显示 1× 必须写 factor 2.0，显示 0.5× 写 1.0，5× 写 10.0。
+        XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: false, adaptive: false))
+        XCTAssertEqual(VirtualZoomMath.factor(forDisplay: 1, base: 2, floor: 1, cap: 123), 2, accuracy: 0.0001)
+        XCTAssertEqual(VirtualZoomMath.factor(forDisplay: 0.5, base: 2, floor: 1, cap: 123), 1, accuracy: 0.0001)
+        XCTAssertEqual(VirtualZoomMath.factor(forDisplay: 5, base: 2, floor: 1, cap: 123), 10, accuracy: 0.0001)
+        // 反推：factor 2.0 的显示倍率必须是 1×，不能被算成 2×（那正是"1 倍变成 0.5 镜头"）。
+        XCTAssertEqual(VirtualZoomMath.display(forFactor: 2, base: 2), 1, accuracy: 0.0001)
+        XCTAssertEqual(VirtualZoomMath.display(forFactor: 1, base: 2), 0.5, accuracy: 0.0001)
+        XCTAssertEqual(VirtualZoomMath.display(forFactor: 10, base: 2), 5, accuracy: 0.0001)
+    }
+
+    func testVirtualBaseCalibrationFallbackWhenOneIsUltraWide() {
+        // 若设备实测 1.0 落在主摄（base=1），显示 1× 就该写 1.0；这条防的是"base 写死 2"在双宽机上的错配。
+        XCTAssertEqual(VirtualZoomMath.factor(forDisplay: 1, base: 1, floor: 1, cap: 123), 1, accuracy: 0.0001)
+        XCTAssertEqual(VirtualZoomMath.display(forFactor: 1, base: 1), 1, accuracy: 0.0001)
+        XCTAssertEqual(VirtualZoomMath.factor(forDisplay: 0.5, base: 1, floor: 1, cap: 123), 1, accuracy: 0.0001,
+                       "base=1 的机器没有 0.5× 光学底座，设备下限会兜到 1.0")
+    }
 
 /// v9.0：非线性变焦 / 自适应镜头两个开关，以及自适应镜头的远近矩阵。
 final class ZoomRoutingTests: XCTestCase {
-    func testVirtualCameraOnlyForNonlinearZoom() {
-        // v12.0 起四个组合全是 false：镜头归属只由 ZoomLens / adaptiveLens 决定。
+    func testVirtualCameraAlwaysOnInV121() {
+        // v12.1：四种开关组合一律接虚拟多摄——切镜头不断流是硬需求，
+        // 两个开关只影响"倍率怎么走"和"自适应是否按距离给建议"，与设备类型无关。
         for nonlinear in [false, true] {
             for adaptive in [false, true] {
-                XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: nonlinear, adaptive: adaptive),
-                               "nonlinear=\(nonlinear) adaptive=\(adaptive) 都不该接虚拟多摄")
+                XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: nonlinear, adaptive: adaptive),
+                              "nonlinear=\(nonlinear) adaptive=\(adaptive) 都应接虚拟多摄")
             }
         }
     }

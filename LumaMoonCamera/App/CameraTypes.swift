@@ -848,22 +848,21 @@ enum CameraZoomMapping {
     /// 镜头方案：任一平滑开关打开就需要虚拟多摄像（整机重挂设备），
     /// 两个都关就只连物理镜头、按倍率分段锁定。
     static func usesVirtualCamera(nonlinear: Bool, adaptive: Bool) -> Bool {
-        // v12.0：彻底不接虚拟多摄。这是"换一种方式"的落点，不是回退。
+        // v12.1：回到虚拟多摄（builtInTripleCamera / dualWide）。
         //
-        // 虚拟多摄在真机上有两个消不掉的毛病，都被用户实测点出来了：
-        // ① 它的 videoZoomFactor 1.0 到底对应哪颗 constituent，只能靠 base 去猜。
-        //    iPhone 16 Pro Max 报的首个切换点写着 1.0，实际基准是 2.0；猜错就正好是
-        //    "1× 还在用 0.5 那颗超广角、2× 才切到主摄"。
-        // ② display×base 撞上 maxAvailableVideoZoomFactor 之后整段倍率不再变化，
-        //    表现出来就是"滑到 30×、50× 就停住不动"。
+        // 上一版为了"严格一一对应"改成三颗物理镜头，代价是每次换 input 都要
+        // removeInput + addInput，真机上是 100–300ms 的断流——用户看到的就是
+        // "每次切换镜头都短暂黑屏"。断流是物理方案的结构性代价，遮罩掩盖不了。
         //
-        // 现在改成三颗物理镜头 + 每颗镜头内部连续数字变焦：设备因子 = 显示倍率 / 镜头基准，
-        // 严格一一对应（0.5× 恒超广角、1× 恒主摄、5× 恒长焦）；设备因子触顶后的差额
-        // 交给预览放大与成片裁切继续推，倍率读数与画面都不会停。
-        // 非线性变焦开关从此只表示"连续数字变焦 + 拖动中实时切镜头"，不再决定设备类型。
+        // 虚拟多摄的镜头交接发生在 AVFoundation 内部同一条管线里，帧不断、不黑屏，
+        // 而且倍率连续、过渡自然。它原来的两个毛病现在都有确定解法：
+        // ① 基准不再猜：起流后把 videoZoomFactor 设 1.0、读 activePrimaryConstituentDevice
+        //    的真实 deviceType，反推 1.0 究竟落在超广角还是主摄（见 virtualDisplayBase）。
+        // ② 触顶不停住：display×base 撞上 maxAvailableVideoZoomFactor 之后，差额交给
+        //    预览层放大与成片裁切继续推，读数与画面都不会卡在同一条焦段。
         _ = nonlinear
         _ = adaptive
-        return false
+        return true
     }
 
     /// 自适应镜头：按对焦位置分三档决定镜头归属（纯函数，便于核验）。

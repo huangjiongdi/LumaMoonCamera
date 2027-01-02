@@ -152,6 +152,7 @@ final class CameraController: NSObject, ObservableObject {
                 self.configureSession()
                 self.setZoomInternal(1)
                 self.session.startRunning()
+                self.scheduleVirtualBaseCalibration()
                 self.calibrateDeviceUnit()
                 DispatchQueue.main.async {
                     self.isSessionRunning = self.session.isRunning
@@ -178,7 +179,10 @@ final class CameraController: NSObject, ObservableObject {
             return
         }
         sessionQueue.async {
-            if !self.session.isRunning { self.session.startRunning() }
+            if !self.session.isRunning {
+                self.session.startRunning()
+                self.scheduleVirtualBaseCalibration()
+            }
             DispatchQueue.main.async { self.isSessionRunning = self.session.isRunning }
         }
     }
@@ -611,8 +615,11 @@ final class CameraController: NSObject, ObservableObject {
         defer { session.commitConfiguration() }
         session.sessionPreset = .photo
 
-        // 只连物理镜头，绝不连虚拟多摄：虚拟设备在 5× 交接点会切传感器，那是 session 级
-        // 重配置，拖动时经过就把整机拖死。这里改为三颗镜头池 + 按倍率锁定其中一颗。
+        // v12.1：默认接虚拟多摄。物理方案换 input 是 removeInput + addInput，
+        // 真机上是 100–300ms 断流（"每次切换镜头都短暂黑屏"），这是结构性的，遮罩也盖不住；
+        // 虚拟多摄的镜头交接在同一管线内部完成，帧不断。基准与触顶两个老问题已在
+        // calibrateVirtualBaseIfNeeded / applyVirtualZoom 里解决。physicalDevices 仍然要扫描，
+        // 月光/微距要按物理镜头取采样尺寸，虚拟设备拿不到。
         physicalDevices = Self.discoverLenses()
         let device: AVCaptureDevice?
         if CameraZoomMapping.usesVirtualCamera(nonlinear: tuning.nonlinearZoomEnabled,
@@ -640,9 +647,11 @@ final class CameraController: NSObject, ObservableObject {
         if let virtualDevice,
            CameraZoomMapping.usesVirtualCamera(nonlinear: tuning.nonlinearZoomEnabled,
                                               adaptive: tuning.adaptiveLensEnabled) {
+            // 只在倍率变化时切 constituent：不许系统按光线自作主张换镜头，
+            // 否则用户按倍率选到的镜头会被暗中换掉（"1× 又不是主摄了"）。
             virtualDevice.setPrimaryConstituentDeviceSwitchingBehavior(
-                .auto,
-                restrictedSwitchingBehaviorConditions: []
+                .restricted,
+                restrictedSwitchingBehaviorConditions: [.videoZoomChanged]
             )
         }
         lockedLens = .wide
@@ -759,6 +768,9 @@ final class CameraController: NSObject, ObservableObject {
     private var handoffHoldDevice: CGFloat?
     /// 三颗物理镜头（0.5× / 1× / 5×）与当前锁定的那一颗。
     /// 锁定后只改这颗镜头的设备变焦，不换 input、不裁切、不自动切镜头。
+    /// 虚拟多摄的显示基准（起流后由 calibrateVirtualBaseIfNeeded 实测修正）。
+    private var virtualBaseStored: CGFloat = VirtualZoomMath.defaultBase
+    private var virtualBaseCalibrated = false
     private var physicalDevices: [ZoomLens: AVCaptureDevice] = [:]
     /// 非线性变焦打开时连的那颗虚拟多摄（triple / dual wide）。关闭时为 nil。
     private var virtualDevice: AVCaptureDevice?
@@ -1232,6 +1244,7 @@ final class CameraController: NSObject, ObservableObject {
             self.lockedLens = .wide
             self.configureSession()
             self.session.startRunning()
+            self.scheduleVirtualBaseCalibration()
             self.setZoomInternal(restore)
             DispatchQueue.main.async { self.previewView?.resetPreviewGeometry() }
             let running = self.session.isRunning
@@ -1250,16 +1263,60 @@ final class CameraController: NSObject, ObservableObject {
     /// 0.5× 被设备下限顶到 1.0（"0.5 倍没有用"），1× 反而落在超广角的 2× 上
     /// （"1 倍变成 0.5 的镜头和倍数"）。
     private var virtualDisplayBase: CGFloat {
-        guard let device = videoDeviceInput?.device else { return 2 }
+        guard let device = videoDeviceInput?.device else { return VirtualZoomMath.defaultBase }
         guard device.deviceType == .builtInTripleCamera
             || device.deviceType == .builtInDualWideCamera else { return 1 }
-        // 虚拟多摄的 videoZoomFactor 1.0 **恒等于最广的 constituent**（0.5× 超广角），
-        // 主摄 = 2.0、长焦 = 10.0，这个基准与机型无关，必须写死 2。
-        // 绝不能读 virtualDeviceSwitchOverVideoZoomFactors 去猜：iPhone 16 Pro Max 上它
-        // 报的第一个值是 1.0，按它算 base=1，于是 0.5× 被设备下限顶到 1.0（"0.5 倍没有用"），
-        // 1× 落到 factor 1.0，也就是超广角的视野（"1 倍变成 0.5 的镜头和倍数"）。
-        _ = device
-        return 2
+        return virtualBaseStored
+    }
+
+    /// 起流后校准"虚拟多摄的 1.0 到底是谁"。
+    ///
+    /// 不读 `virtualDeviceSwitchOverVideoZoomFactors` 去猜（iPhone 16 Pro Max 上它报的首个
+    /// 切点是 1.0，按它算 base=1 就会把 1× 顶到超广角视野）。改成让设备自己回答：
+    /// 把 factor 压到 1.0，读 `activePrimaryConstituentDevice.deviceType`——
+    /// 是超广角说明 1.0 就是最广端（base=2，主摄在 2.0），是主摄则 base=1。
+    /// 这是一次性测量，不靠机型表，也不靠运气。
+    /// 起流后 `activePrimaryConstituentDevice` 需要一两帧才变成真实值，
+    /// 所以校准延迟触发，并且读不到有效 constituent 时自动重试（最多 3 次）。
+    private func scheduleVirtualBaseCalibration(attempt: Int = 0) {
+        guard !virtualBaseCalibrated, attempt < 3 else { return }
+        sessionQueue.asyncAfter(deadline: .now() + 0.30) {
+            self.calibrateVirtualBaseIfNeeded(attempt: attempt)
+        }
+    }
+
+    private func calibrateVirtualBaseIfNeeded(attempt: Int = 0) {
+        dispatchPrecondition(condition: .onQueue(sessionQueue))
+        guard !virtualBaseCalibrated,
+              let device = videoDeviceInput?.device else { return }
+        guard device.deviceType == .builtInTripleCamera
+            || device.deviceType == .builtInDualWideCamera else {
+            virtualBaseCalibrated = true
+            return
+        }
+        let saved = device.videoZoomFactor
+        do {
+            try device.lockForConfiguration()
+            device.videoZoomFactor = 1.0
+            let active = device.activePrimaryConstituentDevice.deviceType
+            let usable = active == .builtInWideAngleCamera || active == .builtInUltraWideCamera
+            virtualBaseStored = (active == .builtInWideAngleCamera) ? 1 : 2
+            if !usable {
+                // 还没就绪（读回的不是真实 constituent），恢复后稍后再试。
+                device.videoZoomFactor = max(device.minAvailableVideoZoomFactor,
+                                             min(device.maxAvailableVideoZoomFactor, saved))
+                device.unlockForConfiguration()
+                scheduleVirtualBaseCalibration(attempt: attempt + 1)
+                return
+            }
+            device.videoZoomFactor = max(device.minAvailableVideoZoomFactor,
+                                         min(device.maxAvailableVideoZoomFactor, saved))
+            device.unlockForConfiguration()
+            virtualBaseCalibrated = true
+        } catch {
+            // 校准失败就用三摄/双宽的常规基准，不阻断预览。
+            virtualBaseCalibrated = true
+        }
     }
 
     /// 虚拟多摄上的变焦：显示倍率先乘基准换算成 videoZoomFactor，再整段交给设备，
@@ -1271,6 +1328,15 @@ final class CameraController: NSObject, ObservableObject {
     ///    画面就变成"一卡一抽"。只有点档位/松手/大跳变才走 ramp。
     /// 2. 上限用设备级 `maxAvailableVideoZoomFactor`，不用 activeFormat 的
     ///    `videoMaxZoomFactor`（12MP 格式上那个值很小，会把高倍砍成一段"拖不动"）。
+    static func constituentName(_ type: AVCaptureDevice.DeviceType) -> String {
+        switch type {
+        case .builtInUltraWideCamera: return "超广角"
+        case .builtInWideAngleCamera: return "主摄"
+        case .builtInTelephotoCamera: return "长焦"
+        default: return "主摄"
+        }
+    }
+
     private func applyVirtualZoom(requested: CGFloat, publishUI: Bool) {
         guard let device = videoDeviceInput?.device else { return }
         let base = virtualDisplayBase
@@ -1303,7 +1369,9 @@ final class CameraController: NSObject, ObservableObject {
             if abs(self.displayZoom - requested) > 0.0005 { self.displayZoom = requested }
             if abs(self.nativeZoom - applied) > 0.01 { self.nativeZoom = applied }
             if abs(self.extraDigitalCrop - extraCrop) > 0.01 { self.extraDigitalCrop = extraCrop }
-            let desc = "虚拟多摄 \(String(format: "%.1f", requested))×"
+            // 文案按设备**当前真正在用的 constituent** 写，不按倍率表推算——
+            // 用户要的是"每个镜头都真的在干活"，显示必须跟硬件一致。
+            let desc = "\(Self.constituentName(device.activePrimaryConstituentDevice.deviceType)) \(String(format: "%.1f", requested))×"
             if self.activeLensDescription != desc { self.activeLensDescription = desc }
             if self.nativeLensConfirmed != true { self.nativeLensConfirmed = true }
             if self.samplingLabel != sampling { self.samplingLabel = sampling }
@@ -1793,7 +1861,10 @@ final class CameraController: NSObject, ObservableObject {
             if let error = notification.userInfo?[AVCaptureSessionErrorKey] as? AVError, error.code == .mediaServicesWereReset {
                 self.configureSession()
             }
-            if !self.session.isRunning { self.session.startRunning() }
+            if !self.session.isRunning {
+                self.session.startRunning()
+                self.scheduleVirtualBaseCalibration()
+            }
             DispatchQueue.main.async {
                 self.isSessionRunning = self.session.isRunning
                 self.statusMessage = self.session.isRunning ? "相机已自动恢复" : "相机恢复失败，请重新进入应用"
@@ -1807,7 +1878,10 @@ final class CameraController: NSObject, ObservableObject {
 
     @objc private func sessionInterruptionEnded(_ notification: Notification) {
         sessionQueue.async {
-            if !self.session.isRunning { self.session.startRunning() }
+            if !self.session.isRunning {
+                self.session.startRunning()
+                self.scheduleVirtualBaseCalibration()
+            }
             DispatchQueue.main.async {
                 self.isSessionRunning = self.session.isRunning
                 self.statusMessage = self.session.isRunning ? "相机已恢复" : "相机暂不可用"
