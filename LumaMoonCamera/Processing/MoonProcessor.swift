@@ -133,7 +133,10 @@ final class MoonProcessor {
                                                         radius: resolved?.disc.radius,
                                                         whiteBalanceShift: whiteBalanceShift,
                                                         clarityScale: clarityScale) {
-            let finished = sharpenMoonSurface(black, clarity: clarity, clarityScale: clarityScale) ?? black
+            // v12.2：用户要求"月亮不要超清了，用原图"。
+            // 所以这里不再对合成结果做锐化/超分二次处理，母版什么样就出什么样，
+            // 画布分辨率就是原图分辨率（decode 上限 4032），整条链路上没有放大。
+            let finished = black
             return MoonProcessingResult(image: finished, moonDetected: resolved != nil || disc != nil,
                                         framesFused: fusedCount, phase: phase,
                                         textureKind: "library-full-disc",
