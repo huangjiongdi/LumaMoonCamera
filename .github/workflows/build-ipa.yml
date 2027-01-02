@@ -245,21 +245,21 @@ jobs:
           FILES=(artifacts/LumaMoonCamera-iPhone16ProMax.ipa artifacts/SHA256SUMS.txt artifacts/model-report.json)
           # 先建空的 release，再逐个 --clobber 上传：以前把三个文件和 create 放一起，
           # 大文件上传中途重试会撞 "ReleaseAsset.name already exists"（422）直接判负。
-          if ! gh release view v12.3 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create v12.3 \
+          if ! gh release view v12.4 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create v12.4 \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
-              --title 'Luma Moon Camera v12.3' \
-              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v12.3 keeps the whole zoom range on the virtual triple camera so no capture input is ever swapped while zooming, and it adds the foreground gesture gate the user asked for: right after returning from another app the first swipe or wheel drag only moves the readout, and the lens and factor are committed on finger up, so the viewfinder never resets under the finger. The lens and zoom readout on the capsule now updates live during the drag instead of only after release, sampled twenty times a second from the constituent the hardware is actually using. Lens crossings are carried by a 0.40 second device ramp on a 60 fps preview format, which is 24 frames, and no black flash overlay is used. Super moon requires a white low chroma circular light source, five step recognition sensitivity in settings, a lower left badge that reads moon recognized, and a normal photo when no such source is found. The moon is written at capture resolution with no upscaling, and the disc center and radius come from the detected source so position and size match the frame. Realtime super resolution switches on above ten times and off below nine. Version 12.3 build 49.' \
+              --title 'Luma Moon Camera v12.4' \
+              --notes 'Signed Ad Hoc IPA for the registered iPhone 16 Pro Max. v12.4 removes the foreground gesture gate entirely: the first swipe or wheel drag after returning from another app now moves the readout, the lens and the picture together, with no wait for finger up. The whole zoom range stays on the virtual triple camera so no capture input is ever swapped while zooming, and a lens crossing is carried by a device ramp of 0.50 s, which is 24 to 30 frames on a 60 fps preview and 15 frames on 30 fps, instead of a hard factor write that froze a few frames at 10 times. Ramp is never cancelled mid flight, it is continued toward the new target, which is what removes the stutter and the strobe. The capsule readout updates live during the drag. The model picker is rebuilt as six lanes of ten real weights each, grouped by lane headline, sorted speed first and effect second, and the selection is resolved across all lanes so it actually takes effect. Super moon requires a white low chroma circular source, five step sensitivity, a lower left badge, a normal photo when nothing is found, and no upscaling. Version 12.4 build 50. This round also adds a one switch rollback to the 1.0.1 stabiliser, which simply stops pushing the preview layer and leaves stabilisation to the system, and a small live 32 bin histogram in the top right corner whose content rotates with the device while its frame and position stay fixed inside the preview.' \
           fi
           for file in "${FILES[@]}"; do
             for attempt in 1 2 3 4; do
-              if gh release upload v12.3 "$file" --repo "$GITHUB_REPOSITORY" --clobber; then
+              if gh release upload v12.4 "$file" --repo "$GITHUB_REPOSITORY" --clobber; then
                 break
               fi
               echo "upload retry $attempt for $file"
               sleep 10
             done
           done
-          gh release view v12.3 --repo "$GITHUB_REPOSITORY" --json url,assets
+          gh release view v12.4 --repo "$GITHUB_REPOSITORY" --json url,assets
 

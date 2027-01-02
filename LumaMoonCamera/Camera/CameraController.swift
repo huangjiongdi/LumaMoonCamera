@@ -1,6 +1,7 @@
 import Foundation
 import AVFoundation
 import CoreImage
+import CoreMotion
 import UIKit
 import Photos
 
@@ -12,6 +13,13 @@ final class CameraController: NSObject, ObservableObject {
     private let processor = PhotoProcessor()
 
     @Published private(set) var authorizationDenied = false
+    /// 当前对焦状态，给取景框画对焦框用：nil=连续对焦，否则是锁定/临时对焦。
+    @Published private(set) var focusState: FocusStateKind = .continuous
+    private var focusRestoreTimer: Timer?
+    private var shakeManager: CMMotionManager?
+    private var shakeStreak = 0
+    /// 点按对焦的归一化设备坐标（仅用于画框，0…1）。
+    @Published private(set) var focusPointDisplay: CGPoint?
     @Published private(set) var isSessionRunning = false
     @Published private(set) var isCapturing = false
     @Published private(set) var processingProgress: Double = 0
@@ -85,6 +93,8 @@ final class CameraController: NSObject, ObservableObject {
     private var videoOutputAttached = false
     /// 供视频队列读取，故意不是 @Published：后台线程每帧都读它。
     private var realtimeActiveFlag = false
+    private var histogramFlag = false
+    private var histogramTick = 0
     /// 30× 门槛：低于它不接实时超清，省电也省热。
     static let realtimeSuperResZoomThreshold: CGFloat = 10
     /// 退出实时超清的倍率：比进入低 3×，避免在阈值上下来回蹭时反复重配会话。
@@ -180,9 +190,6 @@ final class CameraController: NSObject, ObservableObject {
             start()
             return
         }
-        zoomLock.lock()
-        foregroundGate = true
-        zoomLock.unlock()
         sessionQueue.async {
             if !self.session.isRunning {
                 self.session.startRunning()
@@ -258,7 +265,6 @@ final class CameraController: NSObject, ObservableObject {
         markZoomInteraction()
         if commit {
             zoomLock.lock()
-            foregroundGate = false
             pendingPublishUI = true
             zoomInterpTarget = target
             let shouldSchedule = zoomRequests.enqueue(target)
@@ -280,21 +286,8 @@ final class CameraController: NSObject, ObservableObject {
         //  "从其他软件切回相机，必须左右滑完或者变焦轮盘完松手才切换焦段和镜头"，已废弃。）
         zoomLock.lock()
         let previous = lastRequestedDisplay
-        let gated = foregroundGate
         zoomInterpTarget = target
         zoomLock.unlock()
-        if gated {
-            // 回前台第一下手势：只跟读数，画面与 constituent 一律不动，松手那一下才落定。
-            if Thread.isMainThread {
-                if abs(displayZoom - target) > 0.0005 { displayZoom = target }
-            } else {
-                DispatchQueue.main.async {
-                    if abs(self.displayZoom - target) > 0.0005 { self.displayZoom = target }
-                }
-            }
-            sessionQueue.async { self.publishDraggingReadout(target) }
-            return
-        }
         // 拖动：小幅变化**直写设备**，不做插值。
         //
         // 之前每个拖动采样都启动指数插值（时间常数 55ms），手指快速扫过 5×→100× 时
@@ -320,7 +313,6 @@ final class CameraController: NSObject, ObservableObject {
 
     /// 拖动/门控期间刷新胶囊读数：镜头名取硬件**当前真正在用的 constituent**，倍数取手指目标。
     private func publishDraggingReadout(_ display: CGFloat) {
-        dispatchPrecondition(condition: .onQueue(sessionQueue))
         let now = CACurrentMediaTime()
         if now - lastReadoutAt < 0.05 { return }
         lastReadoutAt = now
@@ -366,7 +358,6 @@ final class CameraController: NSObject, ObservableObject {
     /// 从别的 App 切回相机后的第一次手势：滑动只跟读数，松手才落镜头与倍率。
     /// 用户原话「每次只要从其他软件切回相机，必须要左右滑完或者变焦轮盘完松手才切换焦段和镜头」。
     /// 刚回前台预览层刚重连、主用 constituent 还在跳，这时候跟手连续换 constituent 会闪一下。
-    private var foregroundGate = false
     /// 拖动中刷新胶囊读数的节流时间戳（1/20 秒一次足够肉眼跟手）。
     private var lastReadoutAt: CFTimeInterval = 0
 
@@ -402,7 +393,9 @@ final class CameraController: NSObject, ObservableObject {
         let base: CGFloat = isVirtual ? virtualDisplayBase : lockedLens.displayBase
         let maximumNative = max(1, device.maxAvailableVideoZoomFactor)
         let factor = min(maximumNative, max(1, display / max(0.1, base)))
-        applyNativeZoom(factor, on: device, smooth: false)
+        // 必须走设备级上限：虚拟多摄的 activeFormat.videoMaxZoomFactor 常被压到 1× 左右，
+        // 用格式上限就会把回前台的倍率重放成 1×——用户看到的"切回来倍率没了"。
+        applyNativeZoom(factor, on: device, smooth: false, useDeviceMaximum: true)
         let delivered = factor * base
         let previewScale = min(PreviewTransform.maxZoomScale, max(1, display / max(0.01, delivered)))
         if abs(currentPreviewScale - previewScale) > 0.01 {
@@ -794,6 +787,8 @@ final class CameraController: NSObject, ObservableObject {
         photoOutput.maxPhotoQualityPrioritization = .quality
         // 物理镜头方案没有“虚拟设备基准”问题：1.0 就是这颗镜头自己的光学视野。
         deviceUnit = 1
+        // 直方图按设置里的开关决定是否统计；不额外增删视频输出，避免重配会话。
+        histogramFlag = tuning.showHistogram
         if #available(iOS 16.0, *) {
             var seen = Set<Int>()
             var dims: [CMVideoDimensions] = []
@@ -903,6 +898,19 @@ final class CameraController: NSObject, ObservableObject {
     private var physicalDevices: [ZoomLens: AVCaptureDevice] = [:]
     /// 非线性变焦打开时连的那颗虚拟多摄（triple / dual wide）。关闭时为 nil。
     private var virtualDevice: AVCaptureDevice?
+    /// 上一次真正写进虚拟设备的内部倍率，用来判断这一次有没有跨过 constituent 切换点。
+    private var lastVirtualFactor: CGFloat = 1
+
+    /// 虚拟多摄自报的 constituent 切换点（内部倍率坐标）。拿不到就给空数组，绝不猜。
+    static func switchFactors(of device: AVCaptureDevice) -> [CGFloat] {
+        device.virtualDeviceSwitchOverVideoZoomFactors.map { CGFloat(truncating: $0) }
+    }
+
+    static func crossesSwitchPoint(from: CGFloat, to: CGFloat, points: [CGFloat]) -> Bool {
+        guard !points.isEmpty, abs(from - to) > 0.0001 else { return false }
+        let lo = min(from, to), hi = max(from, to)
+        return points.contains { $0 > lo && $0 <= hi }
+    }
     private var lockedLens: ZoomLens = .wide
     private var pendingPublishUI = false
     private var currentPreviewScale: CGFloat = 1
@@ -964,6 +972,24 @@ final class CameraController: NSObject, ObservableObject {
         case .landscapeLeft: return 0
         default: return 90
         }
+    }
+
+    /// 取景框点按 → 设备归一化坐标。UI 只递屏幕点，换算全在这里做。
+    func devicePoint(fromPreviewPoint point: CGPoint) -> CGPoint? {
+        guard let previewView else { return nil }
+        return previewView.devicePoint(from: point)
+    }
+
+    /// UI 侧的屏幕点（相对取景框）直接点按对焦。
+    func focusFromPreview(point: CGPoint) {
+        guard let devicePoint = devicePoint(fromPreviewPoint: point) else { return }
+        focus(atDevicePoint: devicePoint)
+    }
+
+    /// UI 侧长按锁定对焦。
+    func lockFocusFromPreview(point: CGPoint) {
+        guard let devicePoint = devicePoint(fromPreviewPoint: point) else { return }
+        lockFocus(atDevicePoint: devicePoint)
     }
 
     func attachPreview(_ view: PreviewUIView) {
@@ -1037,6 +1063,7 @@ final class CameraController: NSObject, ObservableObject {
         let exit = moonMode ? Self.moonStabilizationReleaseZoomThreshold : Self.stabilizationReleaseZoomThreshold
         let gate = motionStabilizer.isRunning ? exit : enter
         let wanted = tuning.extremeStabilizationEnabled
+            && !tuning.legacyStabilization
             && displayZoom >= gate
             && !(isZoomInteracting && !motionStabilizer.isRunning)
         // 档位参数每次都推一遍：设置里换档后不需要重启传感器，下一帧就换特性。
@@ -1060,6 +1087,21 @@ final class CameraController: NSObject, ObservableObject {
     /// 把"变焦放大 × 传感器反向抵消"合成一次写进预览层。
     private func pushPreviewTransform() {
         guard Thread.isMainThread else { return }
+        // 回退 1.0.1 的防抖：1.0.1 根本没有预览层推移，稳定完全交给
+        // `preferredVideoStabilizationMode`。高倍率下我们的"反向推移"会把残余抖动
+        // 连画质一起放大（用户：高倍率防抖不如 1.0.1），所以这里直接不推：
+        // 增益归零、余量归零、画面只保留当前变焦倍数。
+        // 非线性变焦与自适应镜头都走同一个入口，因此同样吃到这一项。
+        if tuning.legacyStabilization {
+            previewView?.applyZoomScale(
+                currentPreviewScale,
+                motion: .zero,
+                roll: 0,
+                maxScale: PreviewTransform.maxZoomScale,
+                motionLimit: PreviewTransform.motionLimit
+            )
+            return
+        }
         let stabilising = motionStabilizer.isRunning
         let sample = stabilising ? motionStabilizer.snapshot() : MotionStabilizer.Sample()
         // 旧公式是 displayZoom/20 再封 1.6：5× 时增益只有 0.25，几乎等于没补偿——
@@ -1295,6 +1337,31 @@ final class CameraController: NSObject, ObservableObject {
 
     /// 切换非线性变焦：一定会重启会话并重新加载相机设备（虚拟多摄 ↔ 物理三镜头）。
     /// 设置页开关：极致防抖是"即时生效"的，不需要重启会话——它只是开始/停止读传感器。
+    /// 回退 1.0.1 防抖：只切换策略，不动采集管线；开着的时候不推预览层、不开传感器补偿。
+    func setLegacyStabilization(_ on: Bool) {
+        let changed = tuning.legacyStabilization != on
+        if changed { tuning.legacyStabilization = on }
+        persistSettings()
+        refreshMotionStabilization()
+        pushPreviewTransform()
+        guard changed else { return }
+        statusMessage = on
+            ? "已回退 1.0.1 防抖：只保留系统视频稳定，画面不再被反向推移放大"
+            : "已回到自研防抖：5× 以上按传感器反向抵消（档位：\(tuning.stabilizationLevel.title)）"
+    }
+
+    /// 直方图开关：只置标志位，采集管线不动，开与关都不重配会话、不黑屏。
+    func setHistogramEnabled(_ on: Bool) {
+        let changed = tuning.showHistogram != on
+        if changed { tuning.showHistogram = on }
+        persistSettings()
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            self.histogramFlag = on
+            if !on { DispatchQueue.main.async { self.lumaHistogram = [] } }
+        }
+    }
+
     func setExtremeStabilization(_ enabled: Bool) {
         let changed = tuning.extremeStabilizationEnabled != enabled
         if changed { tuning.extremeStabilizationEnabled = enabled }
@@ -1304,6 +1371,155 @@ final class CameraController: NSObject, ObservableObject {
         statusMessage = enabled
             ? "手持防抖已开启：5× 以上按传感器反向抵消手持摇动（档位：\(tuning.stabilizationLevel.title)）"
             : "手持防抖已关闭：回到纯设备防抖"
+    }
+
+    /// 回退 1.0.1 防抖：即时生效。
+    ///
+    /// 打开时不只要停掉传感器与推画面，还要把预览层复位成"纯变焦倍数"，
+    /// 否则上一帧残留的位移/余量会一直挂着，看起来像还在抖。
+    func setLegacyStabilization(_ enabled: Bool) {
+        let changed = tuning.legacyStabilization != enabled
+        if changed { tuning.legacyStabilization = enabled }
+        persistSettings()
+        refreshMotionStabilization()
+        pushPreviewTransform()
+        applyLegacyStabilizationMode()
+        guard changed else { return }
+        statusMessage = enabled
+            ? "已回退 1.0.1 防抖：只保留系统视频稳定，5× 以上更稳"
+            : "已恢复自研防抖：5× 以上按传感器反向抵消"
+    }
+
+    /// 1.0.1 用的是 `.auto`；回退时确保连接上就是它，不被别的模式残留覆盖。
+    private func applyLegacyStabilizationMode() {
+        guard let connection = videoOutput.connection(with: .video),
+              connection.isVideoStabilizationSupported else { return }
+        let wanted: AVCaptureVideoStabilizationMode = .auto
+        if connection.preferredVideoStabilizationMode != wanted {
+            connection.preferredVideoStabilizationMode = wanted
+        }
+    }
+
+    // MARK: - 对焦（点按 / 长按锁定 / 双击解锁 / 超时与摇晃恢复）
+
+    /// 点按对焦：把对焦点和测光点一起挪过去，自动对焦一次后进入 4 秒的临时状态，
+    /// 超时或摇晃就回到连续对焦。
+    func focus(atDevicePoint point: CGPoint) {
+        let clamped = CGPoint(x: min(1, max(0, point.x)), y: min(1, max(0, point.y)))
+        focusPointDisplay = clamped
+        sessionQueue.async {
+            self.applyFocus(point: clamped, mode: .autoFocus, exposure: .autoExpose)
+            DispatchQueue.main.async {
+                self.focusState = .tapped
+                self.scheduleFocusRestore()
+                self.startShakeRestoreMonitor()
+            }
+        }
+    }
+
+    /// 长按锁定对焦：锁死对焦与曝光，只有双击、摇晃或切模式才解开。
+    func lockFocus(atDevicePoint point: CGPoint) {
+        let clamped = CGPoint(x: min(1, max(0, point.x)), y: min(1, max(0, point.y)))
+        focusPointDisplay = clamped
+        sessionQueue.async {
+            self.applyFocus(point: clamped, mode: .locked, exposure: .lockedExposure)
+            DispatchQueue.main.async {
+                self.focusState = .locked
+                self.focusRestoreTimer?.invalidate()
+                self.focusRestoreTimer = nil
+                self.startShakeRestoreMonitor()
+                self.statusMessage = "对焦与曝光已锁定（双击解锁）"
+            }
+        }
+    }
+
+    /// 双击解锁：回到连续对焦，对焦点与测光点回画面中心。
+    func unlockFocus() { unlockFocus(restored: false) }
+
+    func unlockFocus(restored: Bool) {
+        stopShakeRestoreMonitor()
+        focusRestoreTimer?.invalidate()
+        focusRestoreTimer = nil
+        focusPointDisplay = nil
+        sessionQueue.async {
+            self.applyFocus(point: CGPoint(x: 0.5, y: 0.5), mode: .continuousAutoFocus,
+                            exposure: .continuousAutoExpose)
+            DispatchQueue.main.async {
+                self.focusState = .continuous
+                if !restored { self.statusMessage = "已解锁对焦：回到连续对焦" }
+            }
+        }
+    }
+
+    private enum FocusApply { case autoFocus, locked, continuousAutoFocus }
+    private enum ExposureApply { case autoExpose, lockedExposure, continuousAutoExpose }
+
+    private func applyFocus(point: CGPoint, mode: FocusApply, exposure: ExposureApply) {
+        guard let device = videoDeviceInput?.device else { return }
+        guard (try? device.lockForConfiguration()) != nil else { return }
+        if device.isFocusPointOfInterestSupported {
+            device.focusPointOfInterest = point
+        }
+        switch mode {
+        case .autoFocus:
+            if device.isFocusModeSupported(.autoFocus) { device.focusMode = .autoFocus }
+            else if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
+        case .locked:
+            if device.isFocusModeSupported(.locked) { device.focusMode = .locked }
+        case .continuousAutoFocus:
+            if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
+        }
+        if device.isExposurePointOfInterestSupported {
+            device.exposurePointOfInterest = point
+        }
+        switch exposure {
+        case .autoExpose:
+            if device.isExposureModeSupported(.autoExpose) { device.exposureMode = .autoExpose }
+        case .lockedExposure:
+            // 锁定曝光前先让它自己收敛一次，否则锁到的是上一帧的偏暗/偏亮。
+            if device.isExposureModeSupported(.autoExpose) { device.exposureMode = .autoExpose }
+            if device.isExposureModeSupported(.locked) { device.exposureMode = .locked }
+        case .continuousAutoExpose:
+            if device.isExposureModeSupported(.continuousAutoExposure) { device.exposureMode = .continuousAutoExposure }
+        }
+        device.unlockForConfiguration()
+    }
+
+    /// 4 秒无操作自动回到连续对焦：点按对焦是"临时"的，用户要的是拍一张就松手。
+    private func scheduleFocusRestore() {
+        focusRestoreTimer?.invalidate()
+        focusRestoreTimer = Timer(timeInterval: 4, repeats: false) { [weak self] _ in
+            self?.unlockFocus(restored: true)
+        }
+        RunLoop.main.add(focusRestoreTimer!, forMode: .common)
+    }
+
+    /// 中幅摇晃就解锁：手持取景时身体一动对焦点就不再是这个距离了，
+    /// 锁死会让下一张一直糊。加速度偏离 1g 超过 0.12g 连续两拍即判定。
+    private func startShakeRestoreMonitor() {
+        stopShakeRestoreMonitor()
+        let manager = CMMotionManager()
+        guard manager.isAccelerometerAvailable else { return }
+        manager.accelerometerUpdateInterval = 0.05
+        shakeStreak = 0
+        manager.startAccelerometerUpdates(to: .main) { [weak self] data, _ in
+            guard let self, let data else { return }
+            let a = data.acceleration
+            let magnitude = (a.x * a.x + a.y * a.y + a.z * a.z).squareRoot()
+            let delta = abs(magnitude - 1.0)
+            self.shakeStreak = delta > 0.12 ? self.shakeStreak + 1 : 0
+            if self.shakeStreak >= 2 {
+                self.shakeStreak = 0
+                self.unlockFocus(restored: true)
+            }
+        }
+        shakeManager = manager
+    }
+
+    private func stopShakeRestoreMonitor() {
+        shakeManager?.stopAccelerometerUpdates()
+        shakeManager = nil
+        shakeStreak = 0
     }
 
     /// 设置页五档选择：即时生效，不重启传感器、不重配会话。
@@ -1481,11 +1697,17 @@ final class CameraController: NSObject, ObservableObject {
 
         let stepping = zoomTicker != nil
         let distance = abs(device.videoZoomFactor - applied)
-        let jump = distance > max(0.75, applied * 0.08)
+        // 跨越 constituent 切换点（iPhone 三摄是 2.0 与 10.0 两个内部倍率）时，
+        // AVFoundation 必须在硬件里换镜头：硬写 videoZoomFactor 会让那一下直接冻几帧，
+        // 现场就是"切到 10× 就卡一下"。改成在那一下走 ramp，交接过程摊成 15–30 帧。
+        let crossing = Self.crossesSwitchPoint(from: lastVirtualFactor, to: applied,
+                                              points: Self.switchFactors(of: device))
+        let jump = distance > max(0.75, applied * 0.08) || crossing
         // 拖动中**直写** videoZoomFactor：ticker 每帧只推进一点，直写与预览帧严格对齐。
         // v10.x 每帧都调 ramp，ramp 永远追不上每帧变一次的目标，手指和画面之间攒下滞后，
         // 松手时再猛追一下——用户说的「一卡一抽」就是这条链。只有点刻度/大跳变才走 ramp。
         applyNativeZoom(applied, on: device, smooth: !stepping && jump, useDeviceMaximum: true)
+        lastVirtualFactor = applied
 
         lockedLens = ZoomLens.lens(forDisplay: requested)
         let extraCrop = VirtualZoomMath.extraCrop(requested: requested, deliveredDisplay: deliveredDisplay)
@@ -1496,7 +1718,12 @@ final class CameraController: NSObject, ObservableObject {
             let scale = previewScale
             DispatchQueue.main.async { self.applyPreviewScale(scale) }
         }
-        guard publishUI else { return }
+        if !publishUI {
+            // 拖动中也要把"镜头 X.X 倍"写回界面：以前只有松手那一帧才刷，
+            // 胶囊在整段滑动里都是旧的，用户的原话是"胶囊不跟着滑动实时变"。
+            publishDraggingReadout(requested)
+            return
+        }
         let sampling = samplingText(display: requested)
         let lens = lockedLens
         DispatchQueue.main.async {
@@ -1738,14 +1965,14 @@ final class CameraController: NSObject, ObservableObject {
             let value = min(cap, max(floor, native))
             let delta = abs(device.videoZoomFactor - value)
             guard delta > 0.0008 else { return }
-            if smooth {
-                // 过渡时长固定 0.40s：预览 60fps 时约 24 帧、30fps 时约 12 帧，正好落在
-                // 用户要求的"切镜头必须有 15–30 帧过渡"区间。以前按 50ms 折速率，
-                // 一次大跳 3 帧就冲到底，观感上就是"啪一下跳过去"，跟黑屏一样难受。
-                // 正在 ramp 时**不要** cancel：再次调用 ramp 会从当前位置平滑续上新目标，
-                // cancel 才是让画面一顿一顿的真正原因。
-                // ramp 的第二个参数是 Float，传 CGFloat 会编译不过（v3.3 构建就折在这里）。
-                let rate = max(0.4, min(64, Float(delta / CGFloat(ZoomInterpolation.handoffDuration))))
+            // 正在 ramp 时**不要** cancel：再次 ramp 会从当前位置平滑续上新目标，
+            // cancel 才是让画面一顿一顿的真正原因（用户说的"一卡一抽"）。
+            // 所以只要设备还在 ramp、且离目标还有距离，就继续 ramp 而不是硬写。
+            if smooth || (device.isRampingVideoZoom && delta > 0.02) {
+                // 过渡时长 0.40s：预览 60fps 时约 24 帧、30fps 时约 12 帧，正好落在
+                // 用户要求的"切镜头必须有 15–30 帧过渡"区间；拖动续接用 0.12s 更跟手。
+                let duration = smooth ? CGFloat(ZoomInterpolation.handoffDuration) : 0.12
+                let rate = max(0.4, min(120, Float(delta / max(0.02, duration))))
                 device.ramp(toVideoZoomFactor: value, withRate: rate)
             } else {
                 if device.isRampingVideoZoom { device.cancelVideoZoomRamp() }
@@ -2164,6 +2391,51 @@ extension CameraController {
     }
 }
 
+extension CameraController {
+    /// 亮度直方图：在 1/8 缩略上按 32 档统计，先 16×16 采样再归一化。
+    /// 放在视频帧回调里做，每 8 帧才统计一次（≈7 次/秒），耗时可忽略。
+    fileprivate func maybeUpdateHistogram(_ buffer: CVPixelBuffer) {
+        histogramTick &+= 1
+        guard histogramTick % 8 == 0 else { return }
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddressOfPlane(buffer, 0) else { return }
+        let width = CVPixelBufferGetWidthOfPlane(buffer, 0)
+        let height = CVPixelBufferGetHeightOfPlane(buffer, 0)
+        let rowBytes = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+        guard width > 8, height > 8 else { return }
+        let step = max(2, min(width, height) / 64)
+        var bins = [Float](repeating: 0, count: 32)
+        var total: Float = 0
+        let ptr = base.assumingMemoryBound(to: UInt8.self)
+        var y = 0
+        while y < height {
+            var x = 0
+            let row = y * rowBytes
+            while x < width {
+                let value = Float(ptr[row + x]) / 255
+                // 0…1 压到 0…31，暗部略微展开：取景画面里大部分人眼关心的都在低段。
+                let index = min(31, max(0, Int(value.squareRoot() * 31)))
+                bins[index] += 1
+                total += 1
+                x += step
+            }
+            y += step
+        }
+        guard total > 0 else { return }
+        var smoothed = [Float](repeating: 0, count: 32)
+        for i in 0..<32 {
+            let a = bins[max(0, i - 1)], b = bins[i], c = bins[min(31, i + 1)]
+            smoothed[i] = (a + b * 2 + c) / 4
+        }
+        let peak = max(smoothed.max() ?? 1, 1)
+        let normalized = smoothed.map { min(1, $0 / peak) }
+        DispatchQueue.main.async { [weak self] in
+            self?.lumaHistogram = normalized
+        }
+    }
+}
+
 extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate {
     func captureOutput(_ output: AVCaptureOutput,
                        didOutput sampleBuffer: CMSampleBuffer,
@@ -2171,9 +2443,15 @@ extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate {
         guard output === videoOutput else { return }
         guard let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         if moonProbeFlag { probeMoonPhase(buffer) }
+        if histogramFlag { maybeUpdateHistogram(buffer) }
         guard realtimeActiveFlag else { return }
         realtimeEnhancer.handle(pixelBuffer: buffer)
     }
+}
+
+/// 对焦状态：连续 / 点按临时 / 长按锁定。取景框据此画对焦括号。
+enum FocusStateKind: Equatable {
+    case continuous, tapped, locked
 }
 
 enum CameraError: LocalizedError {

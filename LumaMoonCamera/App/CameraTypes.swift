@@ -122,11 +122,60 @@ enum EffortPreset: String, CaseIterable, Identifiable {
     }
 }
 
+/// 超分条目的六个"模式"，按轻重度从极轻排到最重。
+///
+/// 用户的要求是「6 个模式各自 10 个模型，上面写模式·轻重度，下面写速度和效果，
+/// 排名先速度后效果」。所以每个模式是一条独立的挑选规则：同一批真实权重，
+/// 按该模式的侧重排序后取前 10 只，再套上该模式的预设。条目 id 带模式前缀，
+/// 六个模式互不覆盖；实际跑的还是那只真实 `.mlmodelc`，没有新增任何假模型。
+enum ModelLane: String, CaseIterable, Identifiable, Hashable {
+    case fastest, light, balanced, fine, extreme, faithful
+
+    var id: String { rawValue }
+
+    /// 模式名。
+    var title: String {
+        switch self {
+        case .fastest: return "极速"
+        case .light: return "轻量"
+        case .balanced: return "均衡"
+        case .fine: return "精细"
+        case .extreme: return "极限"
+        case .faithful: return "保真"
+        }
+    }
+
+    /// 轻重度。
+    var weight: String {
+        switch self {
+        case .fastest: return "极轻"
+        case .light: return "轻"
+        case .balanced: return "中"
+        case .fine: return "中重"
+        case .extreme: return "重"
+        case .faithful: return "最重 · 少虚构"
+        }
+    }
+
+    /// 列表上的分组标题：`极速 · 极轻`。
+    var headline: String { "\(title) · \(weight)" }
+
+    /// 该模式统一使用的推理预设。
+    var preset: EffortPreset {
+        switch self {
+        case .fastest, .light, .balanced: return .quick
+        case .fine, .extreme, .faithful: return .fine
+        }
+    }
+}
+
 struct SuperResolutionModelDefinition: Identifiable, Hashable {
     /// 真实 Core ML 权重名，对应 IPA 里的一只 `.mlmodelc`。
     let baseID: String
     /// 该权重采用的处理预设。
     let preset: EffortPreset
+    /// 所属的"模式"（六档轻重度之一）。nil 表示不属于任何模式，只作内部权重条目。
+    let lane: ModelLane?
     let displayName: String
     let family: String
     let scale: Int
@@ -139,7 +188,10 @@ struct SuperResolutionModelDefinition: Identifiable, Hashable {
     let speedRank: Int
 
     /// 条目 id = 权重名 + 预设，保证每个条目都是唯一可选的真实组合。
-    var id: String { "\(baseID)@\(preset.rawValue)" }
+    var id: String {
+        if let lane { return "\(lane.rawValue)#\(baseID)@\(preset.rawValue)" }
+        return "\(baseID)@\(preset.rawValue)"
+    }
     var qualifiedName: String { "\(displayName) · \(preset.rawValue)预设" }
 
     var detailStars: String {
@@ -208,10 +260,12 @@ struct SuperResolutionModelDefinition: Identifiable, Hashable {
 
     private static let modeOrder: [CaptureMode] = [.moon, .photo, .superPixel]
 
-    private static func make(_ spec: Spec, preset: EffortPreset, mode: CaptureMode) -> SuperResolutionModelDefinition {
+    private static func make(_ spec: Spec, preset: EffortPreset, mode: CaptureMode,
+                            lane: ModelLane? = nil) -> SuperResolutionModelDefinition {
         SuperResolutionModelDefinition(
             baseID: spec.id,
             preset: preset,
+            lane: lane,
             displayName: spec.name,
             family: spec.family,
             scale: spec.scale,
@@ -246,22 +300,67 @@ struct SuperResolutionModelDefinition: Identifiable, Hashable {
         return realtimeModels.first { $0.id == id } ?? realtimeModels.first
     }
 
-    /// 拍照模式 40 款：二十只权重各配「精细」与「快速」两套预设。
-    static let captureModels: [SuperResolutionModelDefinition] = {
-        let fine = specs.map { make($0, preset: .fine, mode: .photo) }
-        let quick = specs.map { make($0, preset: .quick, mode: .photo) }
-        return (fine + quick).sorted(by: rankSort)
-    }()
+    /// 「先速度、后效果」：用户指定的列表顺序。
+    private static func speedFirstSort(_ lhs: Self, _ rhs: Self) -> Bool {
+        if lhs.speedRank != rhs.speedRank { return lhs.speedRank > rhs.speedRank }
+        if lhs.detailRank != rhs.detailRank { return lhs.detailRank > rhs.detailRank }
+        return lhs.displayName < rhs.displayName
+    }
 
-    /// 超级月亮 20 款：统一走精细预设，按月面纹理精细度排序。
-    static let moonModels: [SuperResolutionModelDefinition] = specs
-        .map { make($0, preset: .fine, mode: .moon) }
-        .sorted(by: rankSort)
+    /// 每个模式从二十只真实权重里挑 10 只——六种排序各不一样，所以六个模式里的
+    /// 模型清单确实不同，不是同一份列表换个标题。
+    private static func pick(_ lane: ModelLane) -> [Spec] {
+        let sorted: [Spec]
+        switch lane {
+        case .fastest:
+            sorted = specs.sorted { $0.speed != $1.speed ? $0.speed > $1.speed : $0.detail > $1.detail }
+        case .light:
+            sorted = specs.sorted { $0.speed * 2 + $0.detail != $1.speed * 2 + $1.detail
+                ? $0.speed * 2 + $0.detail > $1.speed * 2 + $1.detail : $0.speed > $1.speed }
+        case .balanced:
+            sorted = specs.sorted { $0.detail + $0.speed != $1.detail + $1.speed
+                ? $0.detail + $0.speed > $1.detail + $1.speed : $0.detail > $1.detail }
+        case .fine:
+            sorted = specs.sorted { lhs, rhs in
+                let l = lhs.detail * 2 + lhs.speed, r = rhs.detail * 2 + rhs.speed
+                if l != r { return l > r }
+                return lhs.speed > rhs.speed
+            }
+        case .extreme:
+            sorted = specs.sorted { lhs, rhs in
+                let l = lhs.detail * 3 + lhs.speed, r = rhs.detail * 3 + rhs.speed
+                if l != r { return l > r }
+                return lhs.speed > rhs.speed
+            }
+        case .faithful:
+            sorted = specs.sorted { lhs, rhs in
+                let l = (lhs.generative ? 0 : 4) + lhs.detail, r = (rhs.generative ? 0 : 4) + rhs.detail
+                if l != r { return l > r }
+                return lhs.detail > rhs.detail
+            }
+        }
+        return Array(sorted.prefix(10))
+    }
 
-    /// 超级像素 20 款：高像素画布下同样按「真实 → 快速」排序。
-    static let superPixelModels: [SuperResolutionModelDefinition] = specs
-        .map { make($0, preset: .fine, mode: .superPixel) }
-        .sorted(by: rankSort)
+    /// 六模式 × 10 款。
+    private static func laneModels(_ mode: CaptureMode) -> [SuperResolutionModelDefinition] {
+        var out: [SuperResolutionModelDefinition] = []
+        for lane in ModelLane.allCases {
+            for spec in pick(lane) {
+                out.append(make(spec, preset: lane.preset, mode: mode, lane: lane))
+            }
+        }
+        return out.sorted(by: speedFirstSort)
+    }
+
+    /// 拍照：6 个模式 × 各自 10 款 = 60 款，先速度后效果。
+    static let captureModels: [SuperResolutionModelDefinition] = laneModels(.photo)
+
+    /// 超级月亮：同样 6 × 10。
+    static let moonModels: [SuperResolutionModelDefinition] = laneModels(.moon)
+
+    /// 超级像素：同样 6 × 10。
+    static let superPixelModels: [SuperResolutionModelDefinition] = laneModels(.superPixel)
 
     /// 二十只真实权重的原始条目，供回退与权重清点使用。
     static let allBase: [SuperResolutionModelDefinition] = specs.map { make($0, preset: .fine, mode: .photo) }
@@ -506,6 +605,15 @@ struct CaptureTuning: Equatable, Codable {
     /// 随机清晰度：打开后每次成片的清晰度在母版的 75%–200% 之间随机；
     /// 关掉就是固定 200%（母版原清晰度 + 满额锐化）。压画质靠软化母版，提画质靠加强锐化与对比。
     var moonRandomClarity: Bool = false
+    /// 回退 1.0.1 的防抖：关掉预览层的反向推移，只保留系统的视频稳定。
+    ///
+    /// 1.0.1 那时候没有自研补偿，全靠 `preferredVideoStabilizationMode = .auto`，
+    /// 5× 以上反而更稳——我们的"反向推画面"在高倍率会把残余抖动连同画质一起放大，
+    /// 用户的原话是"高倍率防抖不如 1.0.1"。打开这一项就退回那套行为：
+    /// 不推画面、不放大余量，只在硬件/系统层做稳定；非线性变焦与自适应镜头同样适用。
+    var legacyStabilization: Bool = false
+    /// 取景框右上角的实时亮度直方图（小图，不出预览框）。
+    var showHistogram: Bool = true
     /// 白色光源识别强度，五档（1 最严 … 5 超灵敏）。
     /// 档位改的是检测器的三件事：亮度门槛、允许的色度（"是不是白的"）、圆度/填充的宽严。
     /// 5 档不是标签：档 5 会把偏灰、偏暗、边缘不完整的圆光源也算进来，档 1 基本只认干净的白月。
@@ -545,7 +653,9 @@ struct CaptureTuning: Equatable, Codable {
          moonClarity: MoonClarity = .ultra,
          moonGenerationMode: MoonGenerationMode = .detected,
          moonRandomWhiteBalance: Bool = false,
-         moonRandomClarity: Bool = false) {
+         moonRandomClarity: Bool = false,
+         legacyStabilization: Bool = false,
+         showHistogram: Bool = true) {
         self.exposureBias = exposureBias
         self.manualExposureEnabled = manualExposureEnabled
         self.iso = iso
@@ -580,6 +690,8 @@ struct CaptureTuning: Equatable, Codable {
         self.moonGenerationMode = moonGenerationMode
         self.moonRandomWhiteBalance = moonRandomWhiteBalance
         self.moonRandomClarity = moonRandomClarity
+        self.legacyStabilization = legacyStabilization
+        self.showHistogram = showHistogram
     }
 }
 
@@ -595,7 +707,7 @@ extension CaptureTuning {
         case nonlinearZoomEnabled, adaptiveLensEnabled, extremeStabilizationEnabled, moonClarity
         case moonGenerationMode, moonRandomWhiteBalance, moonRandomClarity
         case moonRecognitionSensitivity
-        case detailMixLevel, moonPhasePriority, stabilizationLevel
+        case detailMixLevel, moonPhasePriority, stabilizationLevel, legacyStabilization, showHistogram
     }
 
     /// 兼容旧版本落盘的设置：缺字段（比如 v2.2 新加的边缘锐化）不抛错，按默认值补齐，
@@ -647,6 +759,8 @@ extension CaptureTuning {
         moonPhasePriority = priorityRaw.flatMap(MoonPhasePriority.init(rawValue:)) ?? base.moonPhasePriority
         let levelRaw = (try? container.decodeIfPresent(Int.self, forKey: .stabilizationLevel)) ?? nil
         stabilizationLevel = levelRaw.flatMap(StabilizationLevel.init(rawValue:)) ?? base.stabilizationLevel
+        legacyStabilization = flag(.legacyStabilization, base.legacyStabilization)
+        showHistogram = flag(.showHistogram, base.showHistogram)
         let clarityRaw = (try? container.decodeIfPresent(String.self, forKey: .moonClarity)) ?? nil
         moonClarity = clarityRaw.flatMap(MoonClarity.init(rawValue:)) ?? base.moonClarity
         let generationRaw = (try? container.decodeIfPresent(String.self, forKey: .moonGenerationMode)) ?? nil
@@ -690,6 +804,8 @@ extension CaptureTuning {
         try container.encode(moonPhasePriority.rawValue, forKey: .moonPhasePriority)
         try container.encode(stabilizationLevel.rawValue, forKey: .stabilizationLevel)
         try container.encode(moonClarity.rawValue, forKey: .moonClarity)
+        try container.encode(legacyStabilization, forKey: .legacyStabilization)
+        try container.encode(showHistogram, forKey: .showHistogram)
         try container.encode(moonGenerationMode.rawValue, forKey: .moonGenerationMode)
         try container.encode(moonRandomWhiteBalance, forKey: .moonRandomWhiteBalance)
         try container.encode(moonRandomClarity, forKey: .moonRandomClarity)

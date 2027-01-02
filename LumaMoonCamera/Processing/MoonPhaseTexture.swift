@@ -212,9 +212,11 @@ enum MoonPhaseRenderer {
             // 首行在底部。方向不换算，月亮就会出现在光源的上下镜像位置——用户看到的
             // "按光源生成却没对准"有一半来自这里。所以先翻一次 y，再做边界收拢。
             let bitmapY = Double(height) - Double(center.y)
-            // 光源靠边时把月盘拉回画内，避免月亮被切掉一半。
-            cx = min(Double(width) - radius * 1.02, max(radius * 1.02, Double(center.x)))
-            cy = min(Double(height) - radius * 1.02, max(radius * 1.02, bitmapY))
+            // v12.3：位置照原图，**不做"推回画内"**。
+            // 用户要求"画面中在哪就在哪、95% 精确"——把月盘往画内推虽然好看，
+            // 但那是位移误差；宁可让它在边缘被切掉一圈，也不改圆心。
+            cx = min(Double(width), max(0, Double(center.x)))
+            cy = min(Double(height), max(0, bitmapY))
         }
         let feather = max(1.2, radius * 0.018)
         let window = clarity.contrastWindow

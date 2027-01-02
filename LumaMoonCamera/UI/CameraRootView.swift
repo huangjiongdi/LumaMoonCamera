@@ -10,6 +10,15 @@ struct CameraRootView: View {
     @StateObject private var zoomDriver = ZoomDriver()
     @State private var showGallery = false
     @State private var showLevel = false
+    // 对焦手势的本地状态（按下时刻、判双击、对焦框位置）。
+    @State private var focusPressBegan: Date?
+    @State private var focusPressPoint: CGPoint = .zero
+    @State private var lastTapAt: Date = .distantPast
+    @State private var lastTapPoint: CGPoint = .zero
+    @State private var reticlePoint: CGPoint?
+    @State private var reticleClearTask: DispatchWorkItem?
+    // 直方图方向：设备横过来就转 90°，框和位置都不动，只有内容转。
+    @State private var histogramSpin: Double = 0
 
     var body: some View {
         ZStack {
@@ -36,6 +45,29 @@ struct CameraRootView: View {
         .onChange(of: camera.mode) { _ in
             zoomRingExpanded = false
             zoomHoldActive = false
+        }
+        .onAppear {
+            UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+            histogramSpin = Self.spin(for: UIDevice.current.orientation)
+            camera.setHistogramEnabled(camera.tuning.showHistogram)
+        }
+        .onDisappear {
+            UIDevice.current.endGeneratingDeviceOrientationNotifications()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
+            // 直方图跟着设备转：竖=0°、横=±90°、倒=180°。框不动、位置不动。
+            withAnimation(.easeOut(duration: 0.18)) {
+                histogramSpin = Self.spin(for: UIDevice.current.orientation)
+            }
+        }
+    }
+
+    private static func spin(for orientation: UIDeviceOrientation) -> Double {
+        switch orientation {
+        case .landscapeLeft: return 90
+        case .landscapeRight: return -90
+        case .portraitUpsideDown: return 180
+        default: return 0
         }
     }
 
@@ -120,6 +152,57 @@ struct CameraRootView: View {
         .frame(height: 32)
     }
 
+    /// 一套手势判三件事：短按=点按对焦，长按 0.5 秒=锁定对焦，0.34 秒内两次短按=解锁对焦。
+    /// 用 minimumDistance 0 的 DragGesture 自己算时间，避免三套 SwiftUI 手势互相抢；
+    /// 位移超过 14pt 就整段让给左右滑动切模式/变焦，绝不会误触对焦。
+    private var focusGesture: some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                if focusPressBegan == nil {
+                    focusPressBegan = Date()
+                    focusPressPoint = value.startLocation
+                }
+            }
+            .onEnded { value in
+                defer { focusPressBegan = nil }
+                guard let began = focusPressBegan else { return }
+                let held = Date().timeIntervalSince(began)
+                let moved = (value.translation.width * value.translation.width
+                             + value.translation.height * value.translation.height).squareRoot()
+                guard moved < 14 else { return }
+                let point = focusPressPoint
+                let now = Date()
+                let isDouble = now.timeIntervalSince(lastTapAt) < 0.34
+                    && ((point.x - lastTapPoint.x) * (point.x - lastTapPoint.x)
+                        + (point.y - lastTapPoint.y) * (point.y - lastTapPoint.y)).squareRoot() < 44
+                if held >= 0.5 {
+                    lastTapAt = .distantPast
+                    showReticle(at: point)
+                    camera.lockFocusFromPreview(point: point)
+                } else if isDouble {
+                    lastTapAt = .distantPast
+                    reticleClearTask?.cancel()
+                    withAnimation(.easeOut(duration: 0.16)) { reticlePoint = nil }
+                    camera.unlockFocus()
+                } else {
+                    lastTapAt = now
+                    lastTapPoint = point
+                    showReticle(at: point)
+                    camera.focusFromPreview(point: point)
+                }
+            }
+    }
+
+    private func showReticle(at point: CGPoint) {
+        reticleClearTask?.cancel()
+        withAnimation(.easeOut(duration: 0.12)) { reticlePoint = point }
+        let task = DispatchWorkItem {
+            withAnimation(.easeOut(duration: 0.4)) { reticlePoint = nil }
+        }
+        reticleClearTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: task)
+    }
+
     private var selectedResolution: OutputResolution {
         switch camera.mode {
         case .superPixel: return camera.superResolution
@@ -138,17 +221,34 @@ struct CameraRootView: View {
             CameraPreviewView(session: camera.session) { view in
                 camera.attachPreview(view)
             }
+                // 4:3 传感器画幅直接铺上去：不切圆角、不加描边，取景框就是画面本身。
                 .aspectRatio(3 / 4, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 15).stroke(Color.white.opacity(0.12), lineWidth: 1))
                 .contentShape(Rectangle())
                 .gesture(modeSwipe)
+                .simultaneousGesture(focusGesture)
 
             if camera.showGrid {
                 GridOverlay()
                     .aspectRatio(3 / 4, contentMode: .fit)
-                    .clipShape(RoundedRectangle(cornerRadius: 15))
                     .allowsHitTesting(false)
+            }
+            if camera.tuning.showHistogram, camera.lumaHistogram.count > 4 {
+                // 右上角小直方图：32 档亮度、7 次/秒，随设备方向转内容，不出预览框。
+                HistogramOverlay(bins: camera.lumaHistogram, spin: histogramSpin)
+                    .frame(width: 76, height: 48)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .padding(.trailing, 12)
+                    .padding(.top, 12)
+                    .allowsHitTesting(false)
+            }
+            if let point = reticlePoint {
+                // 对焦框：白框=临时对焦，黄框=已锁定。位置跟着手指走，松手 1.2 秒后淡出。
+                GeometryReader { geo in
+                    FocusReticle(locked: camera.focusState == .locked)
+                        .position(x: point.x * geo.size.width, y: point.y * geo.size.height)
+                }
+                .allowsHitTesting(false)
+                .transition(.opacity)
             }
             if !camera.moonPhaseLabel.isEmpty {
                 // 左下角：白色圆光源实时识别结果（"已识别月亮" / 空）。
@@ -269,6 +369,8 @@ struct CameraRootView: View {
                 )
                 .frame(height: 190)
                 .frame(maxHeight: .infinity, alignment: .bottom)
+                // 往上收一点：轮盘最底下正好压在预览框底边上，不再探出去半个圆。
+                .padding(.bottom, 10)
                 // 压在所有预览叠层（九宫格、水平仪、胶囊）之上，手势才不会被底层抢走。
                 .zIndex(30)
                 .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .bottom)))
@@ -400,7 +502,8 @@ struct CameraRootView: View {
 
             Button { showSettings = true } label: {
                 // v11.2：去掉右下角的模型图标（用户明确不要那个图标），只留模型名文字。
-                Text(camera.selectedModel.displayName)
+                // 只写"模式 · 轻重度"，不写内部权重名：用户要的是能对上的档位，不是模型编号。
+                Text(camera.selectedModel.lane?.headline ?? camera.selectedModel.displayName)
                     .font(.system(size: 8))
                     .lineLimit(1)
                     .foregroundStyle(.yellow)
@@ -478,5 +581,61 @@ private struct LevelOverlay: View {
                     .position(center)
             }
         }
+    }
+}
+
+/// 取景框右上角的实时亮度直方图。
+///
+/// 框的尺寸与位置固定（76×48），只有**内容**按设备方向旋转：
+/// 竖持 0°、横持 ±90°、倒持 180°，旋转时把绘制区的宽高对调，
+/// 所以转完之后正好把同一个框铺满，既不出框也不挪位置。
+struct HistogramOverlay: View {
+    let bins: [Float]
+    let spin: Double
+
+    private var swapped: Bool {
+        abs(spin.truncatingRemainder(dividingBy: 180)) > 45
+    }
+
+    var body: some View {
+        ZStack {
+            Canvas { context, size in
+                guard bins.count > 1 else { return }
+                let width = size.width, height = size.height
+                var path = Path()
+                path.move(to: CGPoint(x: 0, y: height))
+                for (index, value) in bins.enumerated() {
+                    let x = width * CGFloat(index) / CGFloat(bins.count - 1)
+                    let y = height - CGFloat(max(0, min(1, value))) * (height - 1)
+                    path.addLine(to: CGPoint(x: x, y: y))
+                }
+                path.addLine(to: CGPoint(x: width, y: height))
+                path.closeSubpath()
+                context.fill(path, with: .color(.white.opacity(0.20)))
+                context.stroke(path, with: .color(.white.opacity(0.88)), lineWidth: 1)
+            }
+            .frame(width: swapped ? 48 : 76, height: swapped ? 76 : 48)
+            .rotationEffect(.degrees(spin))
+        }
+        .frame(width: 76, height: 48)
+        .background(Color.black.opacity(0.35))
+        .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+    }
+}
+
+/// 取景框上的对焦括号：白=临时对焦，黄=已锁定。
+struct FocusReticle: View {
+    let locked: Bool
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                .stroke(locked ? Color.yellow : Color.white, lineWidth: 1.4)
+                .frame(width: 76, height: 76)
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .stroke((locked ? Color.yellow : Color.white).opacity(0.55), lineWidth: 0.9)
+                .frame(width: 48, height: 48)
+        }
+        .shadow(color: .black.opacity(0.35), radius: 1.5)
     }
 }

@@ -208,6 +208,15 @@ struct CameraSettingsView: View {
                 }
 
                 Section("手持防抖（5× 以上 · 五档）") {
+                    Toggle("回退 1.0.1 防抖（只保留系统防抖）",
+                           isOn: $camera.tuning.legacyStabilization)
+                        .onChange(of: camera.tuning.legacyStabilization) { _ in
+                            camera.setLegacyStabilization(camera.tuning.legacyStabilization)
+                        }
+                    Text("1.0.1 那版没有预览层推移，稳定完全交给系统的视频稳定，5× 以上反而更稳。打开这一项就退回那套行为：不再按陀螺仪反向推画面、不再为推移放大余量，画面只保留当前变焦倍数；实测更稳、也更不容易糊。非线性变焦、自适应镜头、五档强度都走同一个入口，所以它们同样吃到这一项。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     Toggle("5× 以上抵消手持摇动",
                            isOn: $camera.tuning.extremeStabilizationEnabled)
                         .onChange(of: camera.tuning.extremeStabilizationEnabled) { _ in
@@ -231,6 +240,28 @@ struct CameraSettingsView: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Text("预览与成片用同一个增益：取景框里看到多稳，成片就是多稳。超级月亮模式例外——它要连拍三帧按圆心对齐，预览层被反向平移会让帧间位移变大，所以月亮只在 20× 以上才开传感器补偿。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Section("取景框") {
+                    Toggle("右上角直方图", isOn: Binding(
+                        get: { camera.tuning.showHistogram },
+                        set: { camera.setHistogramEnabled($0) }
+                    ))
+                    Text("在取景框右上角画一条 32 档亮度直方图，每秒更新约 7 次。框的大小和位置固定，手机横过来时只有直方图内容旋转 90°，不会挪出取景框。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Section("回退 1.0.1 防抖") {
+                    Toggle("用 1.0.1 的老防抖", isOn: Binding(
+                        get: { camera.tuning.legacyStabilization },
+                        set: { camera.setLegacyStabilization($0) }
+                    ))
+                    Text("1.0.1 没有预览层反向推移，稳定完全由系统视频防抖负责，5× 以上反而更稳。打开这一项就退回那套：不推画面、不放大取景余量，成片也不再被推位移影响。非线性变焦、自适应镜头同样吃这一项。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -419,33 +450,47 @@ struct ModelPickerList: View {
 
     var body: some View {
         List {
-            ForEach(mode.models) { model in
-                Button {
-                    selection = model
-                } label: {
-                    HStack(alignment: .top, spacing: 8) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(model.qualifiedName)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.primary)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Text(model.rankLine)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Text("\(model.summary) · \(model.scale)× 原生倍率")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
+            // 六个模式分组：组标题写"模式 · 轻重度"，组内按"先速度、后效果"排，
+            // 每行下面写清楚速度与效果，选中后立刻作用于这个模式的处理链路。
+            ForEach(ModelLane.allCases) { lane in
+                let items = mode.models.filter { $0.lane == lane }
+                if !items.isEmpty {
+                    Section {
+                        ForEach(items.sorted(by: { lhs, rhs in
+                            if lhs.speedRank != rhs.speedRank { return lhs.speedRank > rhs.speedRank }
+                            return lhs.detailRank > rhs.detailRank
+                        })) { model in
+                            Button {
+                                selection = model
+                            } label: {
+                                HStack(alignment: .top, spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(model.displayName)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(.primary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        Text("速度 \(model.speedLabel) \(model.speedStars) · 效果 真实度 \(model.detailStars)")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        Text("\(model.summary) · \(model.scale)× 原生倍率")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    Spacer(minLength: 4)
+                                    Image(systemName: model.id == selection.id ? "checkmark.circle.fill" : "circle")
+                                        .foregroundStyle(model.id == selection.id ? Color.accentColor : Color.secondary)
+                                        .padding(.top, 2)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
                         }
-                        Spacer(minLength: 4)
-                        Image(systemName: model.id == selection.id ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(model.id == selection.id ? Color.accentColor : Color.secondary)
-                            .padding(.top, 2)
+                    } header: {
+                        Text(lane.headline)
                     }
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
             }
         }
         .listStyle(.plain)

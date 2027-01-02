@@ -59,7 +59,12 @@ enum CameraSettingsStore {
     static func model(id: String?, for mode: CaptureMode) -> SuperResolutionModelDefinition? {
         guard let id, !id.isEmpty else { return nil }
         if let hit = mode.models.first(where: { $0.id == id }) { return hit }
+        // 六模式条目的 id 带模式前缀，换模式后可能出现在另一张表里；
+        // 只在 allBase（无前缀）里找会找不到 → 静默回落默认，用户看到的就是"选了模型没用"。
         if let hit = SuperResolutionModelDefinition.allBase.first(where: { $0.id == id }) { return hit }
+        for other in [CaptureMode.photo, .moon, .superPixel, .macro] {
+            if let hit = other.models.first(where: { $0.id == id }) { return hit }
+        }
         return nil
     }
 }

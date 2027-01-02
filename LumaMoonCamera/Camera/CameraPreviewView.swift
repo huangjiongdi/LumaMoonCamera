@@ -131,6 +131,17 @@ final class PreviewUIView: UIView {
 
     /// 会话重配置、换 input、实时超清挂/摘输出之后都由主线程调一次：
     /// 这些动作会让 AVFoundation 重排预览层，不复位就会留下错位的 geometry。
+    /// 把取景框里的点换算成设备的归一化坐标（0…1，左上原点）。
+    /// 预览层带着变焦/防抖的仿射变换，必须先逆变换回未放大的层坐标再交给 AVFoundation，
+    /// 否则高倍率下点按对焦会偏到画面另一侧。
+    func devicePoint(from viewPoint: CGPoint) -> CGPoint? {
+        let inverse = previewLayer.transform.inverted()
+        let layerPoint = viewPoint.applying(inverse)
+        let point = previewLayer.captureDevicePointConverted(fromLayerPoint: layerPoint)
+        guard point.x.isFinite, point.y.isFinite else { return nil }
+        return CGPoint(x: min(1, max(0, point.x)), y: min(1, max(0, point.y)))
+    }
+
     func resetPreviewGeometry() {
         guard Thread.isMainThread else {
             DispatchQueue.main.async { self.resetPreviewGeometry() }
