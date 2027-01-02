@@ -25,6 +25,9 @@ final class CameraController: NSObject, ObservableObject {
     @Published private(set) var processingProgress: Double = 0
     @Published private(set) var statusMessage = "轻点快门拍摄"
     @Published private(set) var lastThumbnail: UIImage?
+    /// 取景框右上角那块小直方图的数据：32 档、已按峰值归一到 0…1、约 7 次/秒。
+    /// 由 sessionQueue 侧算好再回主线程赋值；UI 只读，不参与采集管线。
+    @Published private(set) var lumaHistogram: [Float] = []
     @Published var mode: CaptureMode = .photo
     @Published var standardResolution: OutputResolution = .mp24
     @Published var superResolution: OutputResolution = .mp200
