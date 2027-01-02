@@ -336,6 +336,23 @@ final class CameraController: NSObject, ObservableObject {
     /// 刚回前台时预览层刚重连、`activePrimaryConstituentDevice` 还在跳，
     /// 这时候跟着手指连续切 constituent 会出现一次画面重置的观感；等这一下手势结束
     /// 再一次落定，回来第一下就不会闪。
+    /// 运行时读「当前主用 constituent 是哪颗镜头」。
+    ///
+    /// 这个属性在 SDK 里改过名（`activePrimaryConstituentDevice` → `activePrimaryConstituent`），
+    /// 直接写符号名会在某个 Xcode 版本里变成编译错误（"'…' has been renamed to '…'"），
+    /// 而 iOS 16 / 17 的真机上又只有旧名字。所以这里用 selector 读，两代名字都试一遍，
+    /// 编译期完全不绑定符号，运行期谁在就用谁。
+    private static func activeConstituentType(of device: AVCaptureDevice) -> AVCaptureDevice.DeviceType? {
+        for name in ["activePrimaryConstituent", "activePrimaryConstituentDevice"] {
+            let selector = NSSelectorFromString(name)
+            guard device.responds(to: selector), let value = device.perform(selector) else { continue }
+            if let constituent = value.takeUnretainedValue() as? AVCaptureDevice {
+                return constituent.deviceType
+            }
+        }
+        return nil
+    }
+
     private var foregroundGestureGate = false
 
     /// 回到前台时的"只恢复倍率、不换镜头"重放。
@@ -1359,7 +1376,7 @@ final class CameraController: NSObject, ObservableObject {
         do {
             try device.lockForConfiguration()
             device.videoZoomFactor = 1.0
-            let constituent = device.activePrimaryConstituentDevice?.deviceType
+            let constituent = Self.activeConstituentType(of: device)
             let usable = constituent == .builtInWideAngleCamera || constituent == .builtInUltraWideCamera
             if let constituent, usable {
                 virtualBaseStored = (constituent == .builtInWideAngleCamera) ? 1 : 2
@@ -1433,7 +1450,7 @@ final class CameraController: NSObject, ObservableObject {
             if abs(self.extraDigitalCrop - extraCrop) > 0.01 { self.extraDigitalCrop = extraCrop }
             // 文案按设备**当前真正在用的 constituent** 写，不按倍率表推算——
             // 用户要的是"每个镜头都真的在干活"，显示必须跟硬件一致。
-            let activeType = device.activePrimaryConstituentDevice?.deviceType ?? .builtInWideAngleCamera
+            let activeType = Self.activeConstituentType(of: device) ?? .builtInWideAngleCamera
             let desc = "\(Self.constituentName(activeType)) \(String(format: "%.1f", requested))×"
             if self.activeLensDescription != desc { self.activeLensDescription = desc }
             if self.nativeLensConfirmed != true { self.nativeLensConfirmed = true }
@@ -1858,7 +1875,7 @@ final class CameraController: NSObject, ObservableObject {
         }
         sessionQueue.asyncAfter(deadline: .now() + 0.3) { [weak self] in
             guard let self, let device = self.videoDeviceInput?.device else { return }
-            let ultraWideIsBase = device.activePrimaryConstituent?.deviceType == .builtInUltraWideCamera
+            let ultraWideIsBase = Self.activeConstituentType(of: device) == .builtInUltraWideCamera
             let unit: CGFloat = ultraWideIsBase ? 2 : 1
             if abs(unit - self.deviceUnit) > 0.01 {
                 self.deviceUnit = unit
