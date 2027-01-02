@@ -208,15 +208,33 @@ final class CameraController: NSObject, ObservableObject {
             // 重设预览连接与几何，稍后再补一次（AVFoundation 重排是异步的）。
             self.setZoomInternal(max(0.5, self.lastRequestedDisplay), publishUI: false)
             DispatchQueue.main.async {
+                // 回前台先把「变焦交互门」强行复位。
+                //
+                // `markZoomInteraction` 用一个 0.25s 的 RunLoop Timer 在 0.45s 后解除互斥，
+                // 而 App 在后台时这个 Timer 不走。切回来第一下就滑动时，门还关着：
+                // 实时超清被抑制、贴图不恢复、预览停在打断前那一帧——
+                // 用户说的"从别的 App 切回来滑动画面停在滑动前、松手才恢复"就是这条。
+                self.zoomInteractionTimer?.invalidate()
+                self.zoomInteractionTimer = nil
+                self.isZoomInteracting = false
+                self.realtimeEnhancer.isPaused = false
                 // 角度交给 RotationCoordinator：写死 90° 会把横拍画面硬转四分之一圈。
                 let angle = self.previewRotationAngle()
                 self.previewView?.refreshPreviewConnection(angle: angle)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
                     self.previewView?.resetPreviewGeometry()
+                    self.previewView?.applyZoomScale(self.currentPreviewScale)
                     // 回前台的第一帧必须把"读数 / 镜头 / 画面"一次对齐：只重放设备倍率
                     // 而不刷界面，就会出现"滑动时画面停在滑动前、松手才恢复"——
                     // 界面读数和设备实际倍率错位一整段。
                     self.publishZoomState()
+                    // AVFoundation 重排是异步的：0.22s 那次偶尔还会落在旧几何上，
+                    // 0.6s 再补一次，两次都对齐才不会"时好时坏"。
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.38) {
+                        self.previewView?.refreshPreviewConnection(angle: self.previewRotationAngle())
+                        self.previewView?.applyZoomScale(self.currentPreviewScale)
+                        self.publishZoomState()
+                    }
                 }
             }
             DispatchQueue.main.async { self.isSessionRunning = self.session.isRunning }
@@ -1263,7 +1281,11 @@ final class CameraController: NSObject, ObservableObject {
         // 之前这里卡了 `requested >= 0.985`，于是 0.5× 一到就退回物理超广角，
         // 而 session 里挂着的是虚拟设备 → 一次 removeInput/addInput = 一次黑屏。
         // 用户报的"0.5 倍也黑"、"就算不切镜头也黑屏"就是这条。
-        if sessionMode != .macro,
+        // 超级月亮与超级微距必须锁死单颗物理镜头：
+        // 月亮只用 5× 长焦（不管自适应开没开），微距只用超广角。
+        // 之前这里只排了 micro，月亮也走了虚拟多摄，系统会自己挑 constituent，
+        // 于是"月亮模式却在用广角"、"月亮看起来倍率不对"。
+        if sessionMode != .macro, sessionMode != .moon,
            CameraZoomMapping.usesVirtualCamera(nonlinear: tuning.nonlinearZoomEnabled,
                                                adaptive: tuning.adaptiveLensEnabled,
                                                legacyNonlinear: tuning.legacyNonlinearZoom),

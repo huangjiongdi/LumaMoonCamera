@@ -166,6 +166,13 @@ final class PreviewUIView: UIView {
             return
         }
         rebuildGeometry()
+        // 几何复位会把两个层的变换清回 identity，但 `applyZoomScale` 有"没变就不重写"的早退，
+        // 于是下一次调用会被判成"没变"直接返回，画面停在 1× 的原始几何上——
+        // 这就是"从别的 App 切回来、画面停在滑动前、松手才恢复"的另一半原因。
+        // 这里把缓存的已应用值打成哨兵，逼下一次真正写进去。
+        appliedPreviewScale = -1
+        appliedMotion = CGPoint(x: -1, y: -1)
+        appliedRoll = -1
     }
 
     /// 由 CameraController 直接调用，不经过 SwiftUI。
