@@ -127,7 +127,9 @@ actor PhotoProcessor {
                                                 captureAngle: options.captureAngle)
         }
         var cropNote: String?
-        if options.extraDigitalCrop > 1.001 {
+        // 月亮模式的构图由识别到的圆心/半径决定，再叠一层成片裁切会把贴图切掉一角，
+        // 所以这一档不参与软件裁切（它的高倍全部在长焦的数字变焦里完成）。
+        if options.extraDigitalCrop > 1.001, options.mode != .moon {
             // Cropping 12 MP by 60x leaves ~0.3 MP, so every output pixel would be invented and the
             // render reads as mush plus grain. Cap the optical-equivalent crop, pre-denoise, and let
             // the super-resolution stage carry the rest of the magnification.
@@ -243,8 +245,11 @@ actor PhotoProcessor {
             : options.resolution
         let output: CGImage
         var didUseModel = false
-        if options.mode == .moon, synthesizedMoonTexture {
-            // v12.2：用户要求"月亮不用超清了，用原图"。
+        if options.mode == .moon, synthesizedMoonTexture, !options.tuning.moonSuperResolution {
+            // v20.1：月亮要不要超清改成设置里的开关。
+            //   关（默认）：黑底 + 内置母版的合成图本身就是成品，按拍摄分辨率直接出片；
+            //   开：继续下面的超分引擎（仍按 2 倍边长封顶）。
+            // v12.2 曾经无条件跳过，用户要的是一个可开可关的开关。
             // 黑底 + 内置母版画出来的月盘本身就是成品，再进一次超分只会把 1024 的母版
             // 摊薄成更糊的一层；所以月亮合成成功后**整段跳过超分引擎**，直接原分辨率出片。
             output = source

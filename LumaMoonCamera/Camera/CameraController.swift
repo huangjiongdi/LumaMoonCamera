@@ -762,7 +762,9 @@ final class CameraController: NSObject, ObservableObject {
         // 月光/微距要按物理镜头取采样尺寸，虚拟设备拿不到。
         physicalDevices = Self.discoverLenses()
         let device: AVCaptureDevice?
-        if sessionMode != .macro,
+        // 超级微距锁超广角、超级月亮锁长焦：这两种模式恒用单颗物理镜头，
+        // 绝不接虚拟多摄（否则"月亮模式只能调用长焦"就做不到，自适应开关还会偷偷换镜头）。
+        if sessionMode != .macro, sessionMode != .moon,
            CameraZoomMapping.usesVirtualCamera(nonlinear: tuning.nonlinearZoomEnabled,
                                               adaptive: tuning.adaptiveLensEnabled,
                                               legacyNonlinear: tuning.legacyNonlinearZoom) {

@@ -312,7 +312,13 @@ struct CameraSettingsView: View {
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
-                        Picker("月亮清晰度", selection: Binding(
+                        Toggle("AI 超清（关＝直接黑底 + 内置月面，不放大）",
+                           isOn: $camera.tuning.moonSuperResolution)
+                    Text("关：合成图按拍摄分辨率直接出片，黑底上就是那张内置满月，不再放大、不再二次锐化。开：在合成图上继续跑 AI 超分（边长仍封顶 2 倍）。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Picker("月亮清晰度", selection: Binding(
                             get: { camera.tuning.moonClarity },
                             set: { camera.tuning.moonClarity = $0 }
                         )) {
