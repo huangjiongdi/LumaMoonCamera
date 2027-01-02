@@ -1055,10 +1055,12 @@ final class ZoomRingHitTests: XCTestCase {
     }
 }
 
-/// v8.1：非线性变焦是独立开关，默认关闭，旧存档读出来也必须是关闭（分段锁镜头）。
+/// v20.1：非线性变焦是唯一决定设备方案的开关。
+/// 默认打开＝接虚拟多摄（跨镜头不断流、不黑屏）；关掉＝只挂当前焦段那颗物理镜头。
+/// 旧存档缺这个 key 时回落到默认值，也就是「不黑屏」的那一边。
 final class NonlinearZoomToggleTests: XCTestCase {
-    func testNonlinearZoomDefaultsOff() {
-        XCTAssertFalse(CaptureTuning().nonlinearZoomEnabled)
+    func testNonlinearZoomDefaultsOn() {
+        XCTAssertTrue(CaptureTuning().nonlinearZoomEnabled)
     }
 
     func testNonlinearZoomRoundTrip() throws {
@@ -1075,7 +1077,7 @@ final class NonlinearZoomToggleTests: XCTestCase {
         object.removeValue(forKey: "nonlinearZoomEnabled")
         let stripped = try JSONSerialization.data(withJSONObject: object)
         let decoded = try JSONDecoder().decode(CaptureTuning.self, from: stripped)
-        XCTAssertFalse(decoded.nonlinearZoomEnabled, "旧存档必须回到分段锁镜头")
+        XCTAssertTrue(decoded.nonlinearZoomEnabled, "旧存档缺 key 时回落到默认的虚拟多摄（不黑屏）")
     }
 
     func testSegmentedBandsStayUnchangedWhenNonlinearIsOff() {
@@ -1109,7 +1111,7 @@ final class AdaptiveLensTests: XCTestCase {
         XCTAssertFalse(try JSONDecoder().decode(CaptureTuning.self, from: stripped).adaptiveLensEnabled)
     }
 
-    func testVirtualCameraIsUsedInV121() {
+    func testHandoffFramesAndDeviceRoutingFollowV201() {
         // v12.1：改回虚拟多摄。上一版的物理切换每次都要 removeInput + addInput，
         // 真机上是 100–300ms 断流（"每次切换镜头都短暂黑屏"）；虚拟多摄的镜头交接
         // 发生在同一条管线内部，帧不断。基准改由 calibrateVirtualBaseIfNeeded 实测，
@@ -1117,12 +1119,14 @@ final class AdaptiveLensTests: XCTestCase {
         // 镜头交接的过渡帧数：30fps 与 60fps 两端都必须落在 15–30 帧。
         XCTAssertEqual(ZoomInterpolation.handoffFrames(maxFrameRate: 30), 15)
         XCTAssertEqual(ZoomInterpolation.handoffFrames(maxFrameRate: 60), 30)
-        // v20.1：两个开关真的决定设备方案——任一打开就接虚拟多摄（连续、不断流），
-        // 两个都关就只挂物理镜头、按焦段直切。
-        XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: false, adaptive: false))
-        XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: false))
-        XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: false, adaptive: true))
-        XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: true))
+        // v20.1：只有「非线性变焦」决定设备方案。
+        // 自适应镜头不再能把虚拟多摄偷偷拉回来——那正是用户说的"自适应关了也照样切镜头"。
+        for adaptive in [false, true] {
+            XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: false, adaptive: adaptive),
+                           "adaptive=\(adaptive)：非线性关着就必须是物理镜头")
+            XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: adaptive),
+                          "adaptive=\(adaptive)：非线性打开才接虚拟多摄")
+        }
         // 实验性旧版非线性变焦永远走物理镜头。
         XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: true, legacyNonlinear: true))
     }
@@ -1149,15 +1153,22 @@ final class AdaptiveLensTests: XCTestCase {
 
 /// v9.0：非线性变焦 / 自适应镜头两个开关，以及自适应镜头的远近矩阵。
 final class ZoomRoutingTests: XCTestCase {
-    func testVirtualCameraAlwaysOnInV121() {
-        // v12.1：四种开关组合一律接虚拟多摄——切镜头不断流是硬需求，
-        // 两个开关只影响"倍率怎么走"和"自适应是否按距离给建议"，与设备类型无关。
-        for nonlinear in [false, true] {
-            for adaptive in [false, true] {
-                XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: nonlinear, adaptive: adaptive),
-                              "nonlinear=\(nonlinear) adaptive=\(adaptive) 都应接虚拟多摄")
+    func testVirtualCameraFollowsTheNonlinearSwitch() {
+        // v20.1：设备方案只跟「非线性变焦」走。
+        // 开 → 虚拟多摄，跨镜头内部交接、不断流；
+        // 关 → 物理镜头，只挂当前焦段对应的那一颗，跨段直切。
+        for adaptive in [false, true] {
+            for legacy in [false, true] {
+                let expected = !legacy
+                XCTAssertEqual(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: adaptive,
+                                                                  legacyNonlinear: legacy), expected,
+                               "adaptive=\(adaptive) legacy=\(legacy)")
             }
+            XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: false, adaptive: adaptive),
+                           "非线性关着必须是物理镜头（adaptive=\(adaptive)）")
         }
+        // 两个都关：纯倍率分段，一段一颗镜头。
+        XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: false, adaptive: false))
     }
 
     private func lens(_ display: CGFloat, focus: Float) -> ZoomLens {
