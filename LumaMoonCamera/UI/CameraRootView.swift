@@ -368,10 +368,10 @@ struct CameraRootView: View {
                         withAnimation(.easeOut(duration: 0.16)) { zoomRingExpanded = false }
                     }
                 )
-                .frame(height: 190)
+                .frame(height: 200)
                 .frame(maxHeight: .infinity, alignment: .bottom)
-                // 往上收一点：轮盘最底下正好压在预览框底边上，不再探出去半个圆。
-                .padding(.bottom, 10)
+                // 贴到预览框底边：底部边缘正好压在预览框下沿，上半圆把预览下半部铺满。
+                .padding(.bottom, 2)
                 // 压在所有预览叠层（九宫格、水平仪、胶囊）之上，手势才不会被底层抢走。
                 .zIndex(30)
                 .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .bottom)))

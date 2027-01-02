@@ -208,15 +208,6 @@ struct CameraSettingsView: View {
                 }
 
                 Section("手持防抖（5× 以上 · 五档）") {
-                    Toggle("回退 1.0.1 防抖（只保留系统防抖）",
-                           isOn: $camera.tuning.legacyStabilization)
-                        .onChange(of: camera.tuning.legacyStabilization) { _ in
-                            camera.setLegacyStabilization(camera.tuning.legacyStabilization)
-                        }
-                    Text("1.0.1 那版没有预览层推移，稳定完全交给系统的视频稳定，5× 以上反而更稳。打开这一项就退回那套行为：不再按陀螺仪反向推画面、不再为推移放大余量，画面只保留当前变焦倍数；实测更稳、也更不容易糊。非线性变焦、自适应镜头、五档强度都走同一个入口，所以它们同样吃到这一项。")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
                     Toggle("5× 以上抵消手持摇动",
                            isOn: $camera.tuning.extremeStabilizationEnabled)
                         .onChange(of: camera.tuning.extremeStabilizationEnabled) { _ in
@@ -256,12 +247,35 @@ struct CameraSettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                Section("回退 1.0.1 防抖") {
-                    Toggle("用 1.0.1 的老防抖", isOn: Binding(
+                Section("实验性功能（旧版逻辑，不会覆盖新版）") {
+                    Text("三项都是把某一处换回旧实现，其余两处保持新版。打开任何一项只影响它自己，关掉立刻回到新版。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Toggle("旧版防抖（1.0.1 式，实验性）", isOn: Binding(
                         get: { camera.tuning.legacyStabilization },
                         set: { camera.setLegacyStabilization($0) }
                     ))
-                    Text("1.0.1 没有预览层反向推移，稳定完全由系统视频防抖负责，5× 以上反而更稳。打开这一项就退回那套：不推画面、不放大取景余量，成片也不再被推位移影响。非线性变焦、自适应镜头同样吃这一项。")
+                    Text("1.0.1 没有预览层反向推移，稳定全交给系统视频防抖（.auto），5× 以上反而更稳。打开：不推画面、不放大取景余量，只保留当前变焦倍数。这是「高倍率防抖不如 1.0.1」的直接解法。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Toggle("旧版自适应镜头（实验性）", isOn: Binding(
+                        get: { camera.tuning.legacyAdaptiveLens },
+                        set: { camera.setLegacyAdaptiveLens($0) }
+                    ))
+                    Text("新版：按对焦距离分近/常规/远三档挑物理镜头。旧版：只看倍率固定分段——0.5–0.9 超广角、1–4.9 主摄、5 以上长焦，与对焦距离无关。即时生效，不重配会话、不黑屏。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Toggle("旧版非线性变焦（实验性）", isOn: Binding(
+                        get: { camera.tuning.legacyNonlinearZoom },
+                        set: { camera.setLegacyNonlinearZoom($0) }
+                    ))
+                    Text("新版：接虚拟多摄，镜头在系统内部交接，0.5×–300× 连续、不黑屏。旧版：退出虚拟多摄，三颗物理镜头按倍率硬切，每颗镜头走自己最完整的链路，代价是跨镜头会断流一下（这一项需要重挂设备，切换时有一次短黑屏）。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

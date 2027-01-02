@@ -1232,7 +1232,8 @@ final class CameraController: NSObject, ObservableObject {
         // 用户报的"0.5 倍也黑"、"就算不切镜头也黑屏"就是这条。
         if sessionMode != .macro,
            CameraZoomMapping.usesVirtualCamera(nonlinear: tuning.nonlinearZoomEnabled,
-                                               adaptive: tuning.adaptiveLensEnabled),
+                                               adaptive: tuning.adaptiveLensEnabled,
+                                               legacyNonlinear: tuning.legacyNonlinearZoom),
            let virtual = virtualDevice,
            videoDeviceInput?.device === virtual {
             applyVirtualZoom(requested: requested, publishUI: publishUI)
@@ -1247,7 +1248,7 @@ final class CameraController: NSObject, ObservableObject {
             // 自适应镜头：按真实对焦位置分远近三档决定用哪颗物理镜头；
             // 关掉就回到固定分段：0.5–0.9 超广角、1–4.9 主摄、5 以上长焦。
             let desired: ZoomLens
-            if tuning.adaptiveLensEnabled {
+            if tuning.adaptiveLensEnabled, !tuning.legacyAdaptiveLens {
                 desired = adaptiveLens(forDisplay: requested,
                                        focus: videoDeviceInput?.device.lensPosition ?? 0)
             } else {
@@ -1338,18 +1339,6 @@ final class CameraController: NSObject, ObservableObject {
     /// 切换非线性变焦：一定会重启会话并重新加载相机设备（虚拟多摄 ↔ 物理三镜头）。
     /// 设置页开关：极致防抖是"即时生效"的，不需要重启会话——它只是开始/停止读传感器。
     /// 回退 1.0.1 防抖：只切换策略，不动采集管线；开着的时候不推预览层、不开传感器补偿。
-    func setLegacyStabilization(_ on: Bool) {
-        let changed = tuning.legacyStabilization != on
-        if changed { tuning.legacyStabilization = on }
-        persistSettings()
-        refreshMotionStabilization()
-        pushPreviewTransform()
-        guard changed else { return }
-        statusMessage = on
-            ? "已回退 1.0.1 防抖：只保留系统视频稳定，画面不再被反向推移放大"
-            : "已回到自研防抖：5× 以上按传感器反向抵消（档位：\(tuning.stabilizationLevel.title)）"
-    }
-
     /// 直方图开关：只置标志位，采集管线不动，开与关都不重配会话、不黑屏。
     func setHistogramEnabled(_ on: Bool) {
         let changed = tuning.showHistogram != on
@@ -1570,6 +1559,33 @@ final class CameraController: NSObject, ObservableObject {
         statusMessage = enabled
             ? "自适应镜头已开启：按对焦距离挑选镜头，交接仍走同一条管线"
             : "自适应镜头已关闭：镜头只由倍率决定，倍率依旧连续"
+    }
+
+    /// 实验性「旧版自适应镜头」：只按倍率固定分段，不看对焦距离。即时生效，不重配会话。
+    func setLegacyAdaptiveLens(_ on: Bool) {
+        guard tuning.legacyAdaptiveLens != on else { return }
+        tuning.legacyAdaptiveLens = on
+        persistSettings()
+        sessionQueue.async {
+            self.resetZoomRequests()
+            self.publishZoomState()
+        }
+        statusMessage = on
+            ? "已启用实验性「旧版自适应镜头」：只按倍率固定分段（0.5 超广角 / 1–4.9 主摄 / 5+ 长焦）"
+            : "自适应镜头回到新版：按对焦距离分远近三档挑镜头"
+    }
+
+    /// 实验性「旧版非线性变焦」：退出虚拟多摄，改回物理镜头硬切。
+    /// 这一项必须重挂设备（虚拟 ↔ 物理不是同一条管线），所以会有一次短黑屏。
+    func setLegacyNonlinearZoom(_ on: Bool) {
+        guard tuning.legacyNonlinearZoom != on else { return }
+        tuning.legacyNonlinearZoom = on
+        persistSettings()
+        reloadCameraInput(
+            startingMessage: on ? "正在切回旧版非线性变焦（物理镜头硬切）…" : "正在恢复新版连续变焦（虚拟多摄）…",
+            doneMessage: on ? "旧版非线性变焦已启用：每颗物理镜头各自出图，跨镜头会断一下"
+                            : "已回到新版：虚拟多摄内部交接，0.5×–300× 连续、不黑屏"
+        )
     }
 
     /// 解开旧输入 → 重新发现设备 → 重新配置 → 启动 → 恢复倍率。两个平滑开关共用这一条路径。

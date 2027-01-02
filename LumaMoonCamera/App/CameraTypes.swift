@@ -612,6 +612,12 @@ struct CaptureTuning: Equatable, Codable {
     /// 用户的原话是"高倍率防抖不如 1.0.1"。打开这一项就退回那套行为：
     /// 不推画面、不放大余量，只在硬件/系统层做稳定；非线性变焦与自适应镜头同样适用。
     var legacyStabilization: Bool = false
+    /// 旧版自适应镜头：不按对焦距离分远近三档，只按倍率固定分段（0.5–0.9 超广角 / 1–4.9 主摄 / 5+ 长焦）。
+    /// 实验性开关，打开只改这一条，其余照旧。
+    var legacyAdaptiveLens: Bool = false
+    /// 旧版非线性变焦：退出虚拟多摄，直接用物理镜头按倍率硬切（每颗镜头各自独立处理）。
+    /// 实验性开关，代价是跨镜头会断流一下，收益是每颗镜头都用自己最完整的画质链路。
+    var legacyNonlinearZoom: Bool = false
     /// 取景框右上角的实时亮度直方图（小图，不出预览框）。
     var showHistogram: Bool = true
     /// 白色光源识别强度，五档（1 最严 … 5 超灵敏）。
@@ -655,6 +661,8 @@ struct CaptureTuning: Equatable, Codable {
          moonRandomWhiteBalance: Bool = false,
          moonRandomClarity: Bool = false,
          legacyStabilization: Bool = false,
+         legacyAdaptiveLens: Bool = false,
+         legacyNonlinearZoom: Bool = false,
          showHistogram: Bool = true) {
         self.exposureBias = exposureBias
         self.manualExposureEnabled = manualExposureEnabled
@@ -691,6 +699,8 @@ struct CaptureTuning: Equatable, Codable {
         self.moonRandomWhiteBalance = moonRandomWhiteBalance
         self.moonRandomClarity = moonRandomClarity
         self.legacyStabilization = legacyStabilization
+        self.legacyAdaptiveLens = legacyAdaptiveLens
+        self.legacyNonlinearZoom = legacyNonlinearZoom
         self.showHistogram = showHistogram
     }
 }
@@ -708,6 +718,7 @@ extension CaptureTuning {
         case moonGenerationMode, moonRandomWhiteBalance, moonRandomClarity
         case moonRecognitionSensitivity
         case detailMixLevel, moonPhasePriority, stabilizationLevel, legacyStabilization, showHistogram
+        case legacyAdaptiveLens, legacyNonlinearZoom
     }
 
     /// 兼容旧版本落盘的设置：缺字段（比如 v2.2 新加的边缘锐化）不抛错，按默认值补齐，
@@ -760,6 +771,8 @@ extension CaptureTuning {
         let levelRaw = (try? container.decodeIfPresent(Int.self, forKey: .stabilizationLevel)) ?? nil
         stabilizationLevel = levelRaw.flatMap(StabilizationLevel.init(rawValue:)) ?? base.stabilizationLevel
         legacyStabilization = flag(.legacyStabilization, base.legacyStabilization)
+        legacyAdaptiveLens = flag(.legacyAdaptiveLens, base.legacyAdaptiveLens)
+        legacyNonlinearZoom = flag(.legacyNonlinearZoom, base.legacyNonlinearZoom)
         showHistogram = flag(.showHistogram, base.showHistogram)
         let clarityRaw = (try? container.decodeIfPresent(String.self, forKey: .moonClarity)) ?? nil
         moonClarity = clarityRaw.flatMap(MoonClarity.init(rawValue:)) ?? base.moonClarity
@@ -805,6 +818,8 @@ extension CaptureTuning {
         try container.encode(stabilizationLevel.rawValue, forKey: .stabilizationLevel)
         try container.encode(moonClarity.rawValue, forKey: .moonClarity)
         try container.encode(legacyStabilization, forKey: .legacyStabilization)
+        try container.encode(legacyAdaptiveLens, forKey: .legacyAdaptiveLens)
+        try container.encode(legacyNonlinearZoom, forKey: .legacyNonlinearZoom)
         try container.encode(showHistogram, forKey: .showHistogram)
         try container.encode(moonGenerationMode.rawValue, forKey: .moonGenerationMode)
         try container.encode(moonRandomWhiteBalance, forKey: .moonRandomWhiteBalance)
@@ -971,7 +986,7 @@ struct CameraZoomPlan: Equatable {
 enum CameraZoomMapping {
     /// 镜头方案：任一平滑开关打开就需要虚拟多摄像（整机重挂设备），
     /// 两个都关就只连物理镜头、按倍率分段锁定。
-    static func usesVirtualCamera(nonlinear: Bool, adaptive: Bool) -> Bool {
+    static func usesVirtualCamera(nonlinear: Bool, adaptive: Bool, legacyNonlinear: Bool = false) -> Bool {
         // v12.1：回到虚拟多摄（builtInTripleCamera / dualWide）。
         //
         // 上一版为了"严格一一对应"改成三颗物理镜头，代价是每次换 input 都要
@@ -986,7 +1001,8 @@ enum CameraZoomMapping {
         //    预览层放大与成片裁切继续推，读数与画面都不会卡在同一条焦段。
         _ = nonlinear
         _ = adaptive
-        return true
+        // 实验性「旧版非线性变焦」：回到物理镜头硬切，每颗镜头走自己的完整链路。
+        return !legacyNonlinear
     }
 
     /// 自适应镜头：按对焦位置分三档决定镜头归属（纯函数，便于核验）。
