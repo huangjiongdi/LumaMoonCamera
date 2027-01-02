@@ -604,8 +604,9 @@ final class CameraLogicTests: XCTestCase {
         tuning.effortLevel = 1
         let normal = ProcessingEffort.make(tuning: tuning, displayZoom: 1)
         let zoomed = ProcessingEffort.make(tuning: tuning, displayZoom: 12)
-        // v2.2：超长焦不再压低锐化——压低锐化正是"糊"的直接原因，改为高倍率加强边缘棱角。
-        XCTAssertGreaterThan(zoomed.sharpenGain, normal.sharpenGain)
+        // v20.0 回到 V2.1 口径：5× 以上锐化乘 0.72 压一档，高倍率靠细节回注与收尾 unsharp 出棱角。
+        XCTAssertGreaterThan(normal.sharpenGain, zoomed.sharpenGain)
+        XCTAssertGreaterThan(zoomed.sharpenGain, 0.2)
         XCTAssertGreaterThan(zoomed.detailMix, normal.detailMix)
         XCTAssertFalse(zoomed.dualStageSharpen, "高倍率不做第二级大半径锐化，白边和糊都来自那一步")
         // v2.2 把上限从 0.78 抬到 0.9（用户明确要"锐化拉"），这里同步新上限。
@@ -705,7 +706,10 @@ final class CameraLogicTests: XCTestCase {
         XCTAssertGreaterThan(high.detailMix, low.detailMix, "细节回注滑条要真的改变回注比例")
         // 高倍率有下限，但滑条拉到顶时仍要能超过它。
         let zoomedLow = ProcessingEffort.make(tuning: CaptureTuning(detailMixLevel: 0), displayZoom: 40)
-        XCTAssertGreaterThanOrEqual(zoomedLow.detailMix, 0.3)
+        // v20.0 回到 V2.1 口径：滑杆拉到 0 时回注会跌破固定下限，但不会掉到 0；
+        // 高倍率的基准 0.34 仍然高于低倍率的 0.16。
+        XCTAssertGreaterThanOrEqual(zoomedLow.detailMix, 0.05)
+        XCTAssertGreaterThan(zoomedLow.detailMix, ProcessingEffort.make(tuning: CaptureTuning(detailMixLevel: 0), displayZoom: 1).detailMix)
         XCTAssertLessThanOrEqual(high.detailMix, 0.9)
     }
 
