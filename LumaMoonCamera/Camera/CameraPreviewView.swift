@@ -115,14 +115,25 @@ final class PreviewUIView: UIView {
     /// session 停过再启，`AVCaptureVideoPreviewLayer.connection` 会被 AVFoundation 重建，
     /// 旧的旋转角不会自动带过来；同时 SwiftUI 那边因为缓存了 `appliedRotation` 不会重写。
     /// 用户报的"从别的 App 切回相机，画面要滑一下才恢复"就是这个连接没重新接上。
-    func refreshPreviewConnection() {
+    /// 重连预览并恢复方向。
+    ///
+    /// 这里过去写死 90°，理由是"竖持手机时预览层要转 90°"。但用户横拍、或系统
+    /// 按设备姿态调整之后，写死 90° 就会把画面硬转四分之一圈——用户报的
+    /// "10 倍之后画面突然旋转 90°"正是这条：10× 触发实时超清与几何复位，走到这里。
+    /// 现在角度由 RotationCoordinator（预览角度）给，拿不到才退到上一次的 appliedRotation，
+    /// 最后才兜底 90°。
+    func refreshPreviewConnection(angle: CGFloat? = nil) {
         guard Thread.isMainThread else {
-            DispatchQueue.main.async { self.refreshPreviewConnection() }
+            DispatchQueue.main.async { self.refreshPreviewConnection(angle: angle) }
             return
         }
-        appliedRotation = .nan
+        let wanted = angle ?? (appliedRotation.isNaN ? 90 : appliedRotation)
         if let connection = previewLayer.connection,
-           connection.isVideoRotationAngleSupported(90) {
+           connection.isVideoRotationAngleSupported(wanted) {
+            connection.videoRotationAngle = wanted
+            appliedRotation = wanted
+        } else if let connection = previewLayer.connection,
+                  connection.isVideoRotationAngleSupported(90) {
             connection.videoRotationAngle = 90
             appliedRotation = 90
         }

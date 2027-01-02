@@ -208,9 +208,15 @@ final class CameraController: NSObject, ObservableObject {
             // 重设预览连接与几何，稍后再补一次（AVFoundation 重排是异步的）。
             self.setZoomInternal(max(0.5, self.lastRequestedDisplay), publishUI: false)
             DispatchQueue.main.async {
-                self.previewView?.refreshPreviewConnection()
+                // 角度交给 RotationCoordinator：写死 90° 会把横拍画面硬转四分之一圈。
+                let angle = self.previewRotationAngle()
+                self.previewView?.refreshPreviewConnection(angle: angle)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
                     self.previewView?.resetPreviewGeometry()
+                    // 回前台的第一帧必须把"读数 / 镜头 / 画面"一次对齐：只重放设备倍率
+                    // 而不刷界面，就会出现"滑动时画面停在滑动前、松手才恢复"——
+                    // 界面读数和设备实际倍率错位一整段。
+                    self.publishZoomState()
                 }
             }
             DispatchQueue.main.async { self.isSessionRunning = self.session.isRunning }
@@ -346,8 +352,22 @@ final class CameraController: NSObject, ObservableObject {
                 if publish { publishZoomState() }
                 return
             }
-            zoomInterpApplied = requested
-            setZoomInternal(requested, publishUI: publish)
+            // 点档位 / 松手落点：大跳变也走逐帧推进，不再硬写。
+            // 硬写 videoZoomFactor 跨 constituent（2.0 / 10.0）时系统要在硬件里换镜头，
+            // 那一下会冻几帧，现场就是"5× 以上点任意倍数黑屏卡一下"。
+            // 界面读数已经在 submitZoom 里落到目标值，这里只负责把设备平滑推过去。
+            let current = currentDeviceDisplayZoom()
+            let ratio = abs(log(max(0.01, requested) / max(0.01, current)))
+            if ratio > 0.6 {
+                zoomInterpTarget = requested
+                if zoomTicker == nil {
+                    zoomInterpApplied = current
+                    startZoomTicker()
+                }
+            } else {
+                zoomInterpApplied = requested
+                setZoomInternal(requested, publishUI: publish)
+            }
         }
     }
 
@@ -936,6 +956,14 @@ final class CameraController: NSObject, ObservableObject {
         guard tuning.autoRotatePhotoEnabled else { return 90 }
         rebuildRotationCoordinatorIfNeeded()
         return rotationCoordinator?.videoRotationAngleForHorizonLevelCapture ?? Self.fallbackRotationAngle()
+    }
+
+    /// 预览方向角（主线程）：横持手机是 0/180，竖持是 90/270。
+    /// 以前预览连接被写死 90°，横拍或系统改姿态后画面会转 90°——这里改成按设备算。
+    func previewRotationAngle() -> CGFloat? {
+        guard Thread.isMainThread else { return nil }
+        rebuildRotationCoordinatorIfNeeded()
+        return rotationCoordinator?.videoRotationAngleForHorizonLevelPreview
     }
 
     private func rebuildRotationCoordinatorIfNeeded() {
@@ -1749,6 +1777,24 @@ final class CameraController: NSObject, ObservableObject {
         let crossing = Self.crossesSwitchPoint(from: lastVirtualFactor, to: applied,
                                               points: Self.switchFactors(of: device))
         let jump = distance > max(0.75, applied * 0.08) || crossing
+        // 跨 constituent 切换点绝不调 device.ramp：真机上 ramp 跨越 2.0 / 10.0 这两个内部
+        // 倍率时会冻 2–4 帧，画面就是"点任意倍数先黑一下再出来"。改成让 ticker 逐帧直写，
+        // 交接由系统按帧完成，画面连续。
+        // 只要这一跳跨了 constituent 切换点，就一律交给 ticker 逐帧推进，**绝不走 ramp**。
+        // 以前这里写 `crossing && zoomTicker == nil`：上一条 ticker 还没停时（连续点档位、
+        // 松手瞬间又改倍率），crossing 会被判掉，落进 ramp 分支——真机 ramp 跨 2.0/10.0
+        // 会冻 2–4 帧，用户看到的就是"5× 以上点任意倍数先黑一下"。
+        if crossing {
+            if zoomTicker == nil {
+                startZoomTicker()
+            } else {
+                // ticker 已在跑：只改目标，不再自己写一次 factor，避免两个写入者打架。
+                zoomLock.lock()
+                zoomInterpTarget = applied
+                zoomLock.unlock()
+            }
+            return
+        }
         // 拖动中**直写** videoZoomFactor：ticker 每帧只推进一点，直写与预览帧严格对齐。
         // v10.x 每帧都调 ramp，ramp 永远追不上每帧变一次的目标，手指和画面之间攒下滞后，
         // 松手时再猛追一下——用户说的「一卡一抽」就是这条链。只有点刻度/大跳变才走 ramp。

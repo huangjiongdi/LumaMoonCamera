@@ -586,7 +586,9 @@ struct CaptureTuning: Equatable, Codable {
     /// 5–300 长焦），跨段直接换 input。打开后整台相机改接虚拟多摄像（triple / dual wide），
     /// 由 AVFoundation 自己在传感器之间交接，倍率 0.5→300 是连续推近，不跳。
     /// 每次切换这个开关都会重启会话、重新加载相机设备。
-    var nonlinearZoomEnabled = false
+    /// 默认打开：整段接虚拟多摄，0.5×–300× 连续、跨镜头不断流。
+    /// 关掉就退回物理镜头直切（每颗镜头各走自己的链路，跨段会断一下）。
+    var nonlinearZoomEnabled = true
     /// 自适应镜头：默认关闭。打开后同样整机改接虚拟多摄像，但镜头由系统按光线、
     /// 对焦距离和视场自己挑（近处自动落超广角、暗光落主摄、远处落长焦），
     /// 用户只管拧倍率。能和上面的非线性变焦同时开，两个都关就是分段锁单镜头。
@@ -660,7 +662,7 @@ struct CaptureTuning: Equatable, Codable {
          ultraTeleSmoothEnabled: Bool = true,
          ultraTeleSmoothLevel: Double = 0.85,
          autoRotatePhotoEnabled: Bool = true,
-         nonlinearZoomEnabled: Bool = false,
+         nonlinearZoomEnabled: Bool = true,
          adaptiveLensEnabled: Bool = false,
          extremeStabilizationEnabled: Bool = false,
          keepAlbumCopyEnabled: Bool = true,
@@ -1020,9 +1022,17 @@ enum CameraZoomMapping {
         //
         // 实验性「旧版非线性变焦」也走物理直切，是同一套实现。
         if legacyNonlinear { return false }
-        // 自适应镜头也必须有无缝交接才谈得上"自动换镜头"，所以它自己也要求虚拟多摄。
-        // 两个都关 → 只挂一颗物理镜头，按倍率固定分段，这个开关组合下绝不换头。
-        return nonlinear || adaptive
+        // v20.1：只看「非线性变焦」主开关，不再让自适应镜头偷偷把虚拟多摄拉回来。
+        //
+        // 之前的 `nonlinear || adaptive` 就是用户说的"关闭非线性变焦之后还是非线性"：
+        // 只要自适应还开着，session 里挂的就仍是虚拟设备，读数连续、镜头内部交接，
+        // 观感与非线性完全一样。现在：
+        //   非线性开 → 虚拟多摄（连续、不断流）；
+        //   非线性关 → 物理镜头，按倍率直接调用当前焦段对应的那一颗，绝不接虚拟设备。
+        // 自适应镜头此时只决定"该焦段对应哪一颗"（含远景/贴脸的三档矩阵），
+        // 关掉就退成纯倍率分段。
+        _ = adaptive
+        return nonlinear
     }
 
     /// 自适应镜头：按对焦位置分三档决定镜头归属（纯函数，便于核验）。

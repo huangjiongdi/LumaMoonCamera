@@ -126,11 +126,19 @@ struct CameraSettingsView: View {
                 }
 
                 Section("变焦与镜头") {
-                    Toggle("非线性变焦 · 开＝镜头丝滑交接", isOn: Binding(
+                    Toggle("非线性变焦（旧版）· 物理镜头硬切", isOn: Binding(
+                        get: { camera.tuning.legacyNonlinearZoom },
+                        set: { camera.setLegacyNonlinearZoom($0) }
+                    ))
+                    Text("实验性：强制退出虚拟多摄，三颗物理镜头按倍率硬切，每颗镜头走自己最完整的链路。它与「关闭非线性变焦」等价，但可以单独开；切换的这一刻需要重挂设备，会有一次短黑屏。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Toggle("非线性变焦（新版）· 开＝连续、不黑屏", isOn: Binding(
                         get: { camera.tuning.nonlinearZoomEnabled },
                         set: { camera.setNonlinearZoom($0) }
                     ))
-                    Text("关闭（默认）：0.5–0.9× 只锁超广角、1–4.9× 只锁主摄、5–300× 只锁长焦，跨段直接换镜头，切换是一下。打开：整台相机改接虚拟多摄像（三摄／双宽），从 0.5× 推到 300× 是连续的，跨镜头没有跳变；只要这个开关打开就一定走虚拟多摄，不管自适应镜头是不是也开着（v11.2 回退到 v10.1 的行为，之前两个都开时它会悄悄失效，看起来就像没开）。每次开或关都会重启会话并重新加载相机设备，画面会黑一下再回来。")
+                    Text("打开（默认）：整台相机接虚拟多摄，0.5×–300× 连续推近，跨 1×、5× 时镜头在系统内部交接，画面不断、不黑屏；跨镜头那一下用逐帧推进摊成 15–30 帧过渡。关掉：退出虚拟多摄，只挂当前倍率对应的那一颗物理镜头（0.5–0.9 超广角、1–4.9 主摄、5 以上长焦），跨段会断一下——这是直切的代价，但不会再「明明是关着却还是非线性」。v20.1 起这一项是唯一决定设备方案的开关。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -138,7 +146,7 @@ struct CameraSettingsView: View {
                         get: { camera.tuning.adaptiveLensEnabled },
                         set: { camera.setAdaptiveLens($0) }
                     ))
-                    Text("关闭（默认）：镜头只由倍率决定，不看距离。打开后按对焦距离分三档直接切换三颗物理镜头：贴得很近时 1× 以上改用主摄（长焦这个距离合不上焦）；常规距离 0.5–0.9× 超广角、1× 以上主摄、5× 起长焦；距离很远时 0.65–0.9× 直接上长焦。这是直接切镜头，切的那一下有生硬感，取景框会盖一层 120ms 黑遮罩把丢的两帧挡住。v11.4 起拖动轮盘时就会切，不用等松手：候选镜头坚持 50ms 即放行，换完有 120ms 冷却，快速扫过边界不会乱切。注意：这个开关只在非线性变焦关着时才决定镜头；两个都开时以非线性变焦优先，整机走虚拟多摄连续推近，自适应不生效（非线性变焦优先是 v11.2 按你的要求回的 v10.1 行为）。切换开关会重新加载相机会话（约一秒，画面黑一下），不需要退出 App。")
+                    Text("关闭（默认）：镜头只由倍率决定，不看距离。打开后按对焦距离分三档直接切换三颗物理镜头：贴得很近时 1× 以上改用主摄（长焦这个距离合不上焦）；常规距离 0.5–0.9× 超广角、1× 以上主摄、5× 起长焦；距离很远时 0.65–0.9× 直接上长焦。这是直接切镜头，切的那一下有生硬感，取景框会盖一层 120ms 黑遮罩把丢的两帧挡住。v11.4 起拖动轮盘时就会切，不用等松手：候选镜头坚持 50ms 即放行，换完有 120ms 冷却，快速扫过边界不会乱切。注意：这个开关只在非线性变焦关着（物理镜头模式）时才决定镜头；非线性变焦开着时整机走虚拟多摄连续推近，镜头交接由系统完成，提高/降低这一项只改「哪一档算远/近」。v20.1 起关闭非线性变焦就是物理直切，所以「关了自适应还是自己切镜头」不会再出现。切换开关不重配会话、不黑屏。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -271,14 +279,6 @@ struct CameraSettingsView: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    Toggle("旧版非线性变焦（实验性）", isOn: Binding(
-                        get: { camera.tuning.legacyNonlinearZoom },
-                        set: { camera.setLegacyNonlinearZoom($0) }
-                    ))
-                    Text("新版：接虚拟多摄，镜头在系统内部交接，0.5×–300× 连续、不黑屏。旧版：退出虚拟多摄，三颗物理镜头按倍率硬切，每颗镜头走自己最完整的链路，代价是跨镜头会断流一下（这一项需要重挂设备，切换时有一次短黑屏）。")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 Section("实时 AI 超清望远") {

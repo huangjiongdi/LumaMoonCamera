@@ -1117,15 +1117,18 @@ final class AdaptiveLensTests: XCTestCase {
         // 镜头交接的过渡帧数：30fps 与 60fps 两端都必须落在 15–30 帧。
         XCTAssertEqual(ZoomInterpolation.handoffFrames(maxFrameRate: 30), 15)
         XCTAssertEqual(ZoomInterpolation.handoffFrames(maxFrameRate: 60), 30)
-        XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: false, adaptive: false))
+        // v20.1：两个开关真的决定设备方案——任一打开就接虚拟多摄（连续、不断流），
+        // 两个都关就只挂物理镜头、按焦段直切。
+        XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: false, adaptive: false))
         XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: false))
         XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: false, adaptive: true))
         XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: true))
+        // 实验性旧版非线性变焦永远走物理镜头。
+        XCTAssertFalse(CameraZoomMapping.usesVirtualCamera(nonlinear: true, adaptive: true, legacyNonlinear: true))
     }
 
     func testVirtualBaseMapsOneXToTheWideCamera() {
         // base=2（1.0 = 超广角视野）：显示 1× 必须写 factor 2.0，显示 0.5× 写 1.0，5× 写 10.0。
-        XCTAssertTrue(CameraZoomMapping.usesVirtualCamera(nonlinear: false, adaptive: false))
         XCTAssertEqual(VirtualZoomMath.factor(forDisplay: 1, base: 2, floor: 1, cap: 123), 2, accuracy: 0.0001)
         XCTAssertEqual(VirtualZoomMath.factor(forDisplay: 0.5, base: 2, floor: 1, cap: 123), 1, accuracy: 0.0001)
         XCTAssertEqual(VirtualZoomMath.factor(forDisplay: 5, base: 2, floor: 1, cap: 123), 10, accuracy: 0.0001)
